@@ -1,0 +1,6 @@
+{
+  "name": "红薯智刷控制台",
+  "description": "面向新媒体垂直赛道运营的小红书自动化刷视频脚本控制面板，支持任务开关、拟人滑动速度曲线调节、停留时间配置、实时运行日志监控与脚本代码导出。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

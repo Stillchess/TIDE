@@ -1,0 +1,1447 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>潮汐 · 小红书观看自动化控制台 — UI 设计稿 v0.2（无限画布）</title>
+<style>
+:root{
+  --ink:#17232E; --ink2:#4B5B67; --ink3:#8B99A2;
+  --paper:#F4F5F2; --card:#FFFFFF; --line:#E3E7E3;
+  --crimson:#D7263D; --crimson2:#FBEAEC;
+  --teal:#1E7A6B; --teal2:#E2F1ED;
+  --amber:#B4690E; --amber2:#FAF0DE;
+  --serif:"Songti SC","Noto Serif SC","Source Han Serif SC","STSong","SimSun",serif;
+  --sans:"PingFang SC","Microsoft YaHei","Noto Sans SC","Hiragino Sans GB",sans-serif;
+  --mono:"SF Mono","JetBrains Mono","Cascadia Mono",Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#D9E0DD;font-family:var(--sans);color:var(--ink);-webkit-font-smoothing:antialiased}
+
+/* ============ 无限画布 ============ */
+#vp{position:fixed;inset:0;overflow:hidden;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none;
+  background-color:#D9E0DD;
+  background-image:radial-gradient(circle,rgba(23,35,46,.17) 1px,transparent 1.3px);
+  background-size:26px 26px}
+#vp.dragging{cursor:grabbing}
+#world{position:absolute;left:0;top:0;transform-origin:0 0;width:0;height:0}
+#world.anim{transition:transform .5s cubic-bezier(.2,.7,.2,1)}
+
+/* ============ 画布标注 ============ */
+.cap{position:absolute;left:0;top:-84px;width:390px;pointer-events:none}
+.cap-i{display:block;font-family:var(--mono);font-size:11px;letter-spacing:.08em;color:var(--crimson);margin-bottom:2px}
+.cap-t{display:block;font-size:17px;font-weight:700;letter-spacing:.01em}
+.cap-d{display:block;font-size:12px;color:var(--ink2);margin-top:2px}
+.sec{position:absolute;left:0;width:1400px;white-space:nowrap;pointer-events:none}
+.sec h2{font-family:var(--serif);font-size:32px;font-weight:700;margin:0;letter-spacing:.04em}
+.sec p{margin:6px 0 0;font-size:13px;color:var(--ink2);letter-spacing:.02em}
+.arrow{position:absolute;height:1px;background:repeating-linear-gradient(90deg,rgba(23,35,46,.38) 0 6px,transparent 6px 12px);pointer-events:none}
+.arrow::after{content:"";position:absolute;right:-3px;top:-4px;border-left:8px solid rgba(23,35,46,.5);border-top:4.5px solid transparent;border-bottom:4.5px solid transparent}
+
+/* 用户流程带 */
+.flow{position:absolute;left:0;top:-410px;display:flex;align-items:center;gap:8px;pointer-events:none}
+.fn{background:#fff;border:1px solid var(--line);border-radius:12px;padding:9px 13px;font-size:13px;font-weight:600;white-space:nowrap;box-shadow:0 4px 14px rgba(23,35,46,.06)}
+.fn b{display:block;font-family:var(--mono);font-size:10px;font-weight:400;color:var(--crimson);letter-spacing:.06em;margin-bottom:1px}
+.fn.opt{background:#F7F1E9;border-style:dashed}
+.fa{width:26px;height:1px;background:rgba(23,35,46,.32);position:relative;flex:none}
+.fa::after{content:"";position:absolute;right:-2px;top:-3.5px;border-left:6px solid rgba(23,35,46,.45);border-top:3.5px solid transparent;border-bottom:3.5px solid transparent}
+
+/* 设计说明卡 */
+.legend{position:absolute;left:-660px;top:0;width:470px;background:#fff;border:1px solid var(--line);border-radius:26px;padding:32px 34px;box-shadow:0 24px 60px rgba(23,35,46,.12)}
+.lg-k{font-family:var(--mono);font-size:11px;letter-spacing:.1em;color:var(--crimson)}
+.lg-t{font-family:var(--serif);font-size:46px;font-weight:700;line-height:1.1;margin:10px 0 4px;letter-spacing:.06em}
+.lg-en{font-family:var(--serif);font-size:16px;color:var(--ink3);letter-spacing:.28em}
+.lg-p{font-size:14px;line-height:1.75;color:var(--ink2);margin:16px 0 0}
+.lg-h{font-size:12px;font-weight:700;color:var(--ink);letter-spacing:.12em;margin:24px 0 10px}
+.lg-list{margin:0;padding:0;list-style:none;counter-reset:l}
+.lg-list li{counter-increment:l;position:relative;padding-left:26px;font-size:13px;line-height:1.65;color:var(--ink2);margin-bottom:9px}
+.lg-list li::before{content:counter(l,decimal-leading-zero);position:absolute;left:0;top:2px;font-family:var(--mono);font-size:11px;color:var(--crimson)}
+.lg-list b{color:var(--ink);font-weight:600}
+.sw{display:flex;gap:8px}
+.sw i{width:34px;height:34px;border-radius:10px;display:block}
+.lg-f{font-size:12px;color:var(--ink3);margin-top:20px;line-height:1.6}
+.lg-tbl{width:100%;border-collapse:collapse;font-size:12px;color:var(--ink2)}
+.lg-tbl td{padding:5px 0;border-top:1px solid #EEF1EE;vertical-align:top}
+.lg-tbl td:first-child{width:58px;color:var(--ink);font-weight:600}
+
+/* ============ 手机外框 ============ */
+.frame{position:absolute}
+.phone{width:390px;height:844px;background:#16202A;border-radius:54px;padding:8px;box-shadow:0 30px 70px rgba(23,35,46,.22),0 0 0 1px rgba(23,35,46,.06)}
+.screen{position:relative;width:100%;height:100%;background:var(--paper);border-radius:46px;overflow:hidden;display:flex;flex-direction:column}
+.st{flex:none;display:flex;justify-content:space-between;align-items:center;padding:15px 30px 4px;font-size:13px;font-weight:700;letter-spacing:.02em}
+.st svg{display:block}
+.bd{flex:1;padding:8px 20px 0;overflow:hidden;position:relative}
+.hi{position:absolute;bottom:7px;left:50%;transform:translateX(-50%);width:120px;height:4px;border-radius:2px;background:var(--ink);opacity:.85;z-index:5}
+
+/* 手机内通用组件 */
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.h1{font-family:var(--serif);font-size:24px;font-weight:700;letter-spacing:.03em}
+.h2{font-family:var(--serif);font-size:20px;font-weight:700;letter-spacing:.04em}
+.muted{font-size:12px;color:var(--ink3)}
+.fine{font-size:11px;color:var(--ink3);text-align:center;margin-top:12px;line-height:1.5}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:15px 16px}
+.card+.card{margin-top:11px}
+.ct{font-size:13px;font-weight:700;letter-spacing:.02em}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:600;white-space:nowrap}
+.pill .dot{width:6px;height:6px;border-radius:50%;background:currentColor}
+.pill.ok,.pill.run{background:var(--teal2);color:var(--teal)}
+.pill.warn{background:var(--amber2);color:var(--amber)}
+.pill.red{background:var(--crimson2);color:var(--crimson)}
+.pill.off{background:#ECEFEC;color:var(--ink3)}
+.btn{display:flex;align-items:center;justify-content:center;height:50px;border-radius:16px;background:var(--crimson);color:#fff;font-family:var(--sans);font-size:15px;font-weight:600;border:0;width:100%;letter-spacing:.04em}
+.btn.ghost{background:#fff;color:var(--ink);border:1px solid var(--line)}
+.btn.dark{background:var(--ink);color:#fff}
+.btn.danger-o{background:transparent;color:var(--crimson);border:1.5px solid var(--crimson)}
+.btn.sm{height:40px;font-size:13px;border-radius:12px}
+.kv{display:flex;justify-content:space-between;align-items:center;font-size:13px;padding:9px 0;border-top:1px solid #EEF1EE;gap:12px}
+.kv:first-of-type{border-top:0}
+.kv span{color:var(--ink3);flex:none}
+.kv b{font-weight:600;text-align:right}
+.mono{font-family:var(--mono);font-size:12px;letter-spacing:.02em}
+.link{font-size:13px;font-weight:600;color:var(--crimson)}
+.back{font-size:24px;line-height:1;color:var(--ink);font-weight:400}
+.topbar{padding:6px 0 14px}
+.ava{width:42px;height:42px;border-radius:50%;background:var(--ink);color:#fff;display:flex;align-items:center;justify-content:center;font-family:var(--serif);font-size:18px;font-weight:700}
+
+/* 底部导航 */
+.nav{flex:none;height:80px;display:flex;justify-content:space-around;align-items:flex-start;padding-top:9px;background:rgba(255,255,255,.9);border-top:1px solid var(--line);position:relative}
+.nav a{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:10px;color:var(--ink3);text-decoration:none;width:64px;padding-top:2px}
+.nav a.on{color:var(--crimson)}
+.ic svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;display:block}
+
+/* S1 */
+.m1-brand{width:58px;height:58px;margin:14px 0 14px}
+.m1-title{font-family:var(--serif);font-size:44px;font-weight:700;letter-spacing:.1em;line-height:1}
+.m1-sub{font-size:13px;color:var(--ink2);margin-top:8px;letter-spacing:.04em}
+.chk{display:flex;gap:9px;align-items:flex-start;font-size:13px;line-height:1.45;padding:7px 0;color:var(--ink)}
+.chk i{flex:none;width:18px;height:18px;border-radius:6px;background:var(--teal);color:#fff;font-style:normal;font-size:11px;display:flex;align-items:center;justify-content:center;margin-top:1px}
+.chk.lock i{background:#C9D0CD}
+.scope{display:flex;gap:10px;align-items:center;padding:9px 0;border-top:1px solid #EEF1EE;font-size:13px}
+.scope:first-of-type{border-top:0}
+.scope i{flex:none;width:22px;height:22px;border-radius:8px;background:var(--teal2);color:var(--teal);display:flex;align-items:center;justify-content:center;font-style:normal;font-size:12px;font-weight:700}
+.scope.lock i{background:#ECEFEC;color:var(--ink3)}
+.scope small{display:block;font-size:11px;color:var(--ink3);margin-top:1px}
+.scope b{margin-left:auto;font-size:12px;font-weight:600}
+
+/* S2 */
+.hero{margin-top:14px;padding:16px}
+.bignum{font-family:var(--serif);font-size:46px;font-weight:700;line-height:1.1;margin:12px 0 2px;letter-spacing:.02em}
+.bignum .unit{font-size:22px;color:var(--ink3);font-weight:400;margin:0 2px}
+.bar{height:6px;border-radius:3px;background:#E9EDE9;margin-top:14px;overflow:hidden}
+.bar i{display:block;height:100%;border-radius:3px;background:var(--crimson)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:11px}
+.grid2 .card{margin:0;padding:13px 14px}
+.stat-n{font-family:var(--serif);font-size:26px;font-weight:700;line-height:1.1}
+.stat-n small{font-size:14px;color:var(--ink3);font-weight:400;margin-left:1px}
+.stat-l{font-size:11px;color:var(--ink3);margin-top:4px}
+.bars{display:flex;align-items:flex-end;gap:4px;height:46px;margin-top:12px}
+.bars i{flex:1;border-radius:2px 2px 0 0;background:#DDE3DF;min-height:2px}
+.bars i.hot{background:var(--crimson)}
+.quick{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:11px}
+.quick div{background:#fff;border:1px solid var(--line);border-radius:14px;padding:10px 8px;text-align:center;font-size:12px;font-weight:600}
+.quick small{display:block;font-size:10px;color:var(--ink3);font-weight:400;margin-top:2px}
+
+/* 通用 chips / tags */
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips span{font-size:12px;padding:5px 11px;border-radius:999px;background:#E8ECE8;color:var(--ink2);white-space:nowrap}
+.chips span.on{background:var(--ink);color:#fff}
+.chips span.add{background:transparent;border:1px dashed #B9C3BF;color:var(--ink2)}
+.filterbar{display:flex;gap:6px;margin:2px 0 12px;flex-wrap:wrap}
+
+/* 权重条 */
+.wrow{display:flex;align-items:center;gap:10px;font-size:13px;padding:8px 0}
+.wrow span{width:42px;color:var(--ink2);flex:none}
+.wbar{flex:1;height:8px;border-radius:4px;background:#EDF0ED;overflow:hidden}
+.wbar i{display:block;height:100%;border-radius:4px}
+.wrow b{width:38px;text-align:right;font-size:12px;font-weight:600;flex:none}
+
+/* 滑块 */
+.sl{position:relative;height:4px;border-radius:2px;background:#E6EAE6;margin:16px 8px 4px}
+.sl i{position:absolute;top:0;height:4px;border-radius:2px;background:var(--crimson)}
+.sl b{position:absolute;top:-8px;width:20px;height:20px;margin-left:-10px;border-radius:50%;background:#fff;border:2px solid var(--crimson);box-shadow:0 2px 5px rgba(23,35,46,.15)}
+.tog{width:42px;height:26px;border-radius:13px;background:var(--teal);position:relative;flex:none}
+.tog::after{content:"";position:absolute;top:3px;right:3px;width:20px;height:20px;border-radius:50%;background:#fff}
+.tog.off{background:#D9DEDA}
+.tog.off::after{right:auto;left:3px}
+.tog.lock{background:#D9DEDA;opacity:.7}
+.tog.lock::after{right:auto;left:3px}
+.togrow{padding:9px 0;border-top:1px solid #EEF1EE;font-size:13px}
+.seg{display:flex;background:#E8ECE8;border-radius:14px;padding:4px;margin-bottom:12px}
+.seg span{flex:1;text-align:center;font-size:13px;font-weight:600;color:var(--ink2);padding:8px 0;border-radius:10px}
+.seg span.on{background:#fff;color:var(--ink);box-shadow:0 1px 3px rgba(23,35,46,.1)}
+
+/* S5 互动 */
+.banner{display:flex;gap:10px;align-items:flex-start;border-radius:14px;padding:11px 13px;font-size:12px;line-height:1.55;margin-bottom:11px}
+.banner.warn{background:var(--amber2);color:#7A4A0A}
+.banner.ok{background:var(--teal2);color:#135A4E}
+.banner b{display:block;font-size:13px;margin-bottom:1px}
+.act{display:flex;align-items:center;gap:10px;padding:11px 0;border-top:1px solid #EEF1EE}
+.act:first-of-type{border-top:0}
+.act-ic{width:34px;height:34px;border-radius:11px;background:#F1F4F1;display:flex;align-items:center;justify-content:center;flex:none}
+.act-ic svg{width:18px;height:18px;fill:none;stroke:var(--ink2);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.act-t{flex:1;min-width:0}
+.act-t b{font-size:13px;font-weight:600;display:block}
+.act-t small{font-size:11px;color:var(--ink3);display:block;margin-top:1px}
+
+/* S6 运行中 */
+.screen.dark{background:radial-gradient(120% 80% at 50% 0%,#1E3040 0%,#14202B 55%,#0F1820 100%);color:#fff}
+.screen.dark .st{color:#fff}
+.dk-pill{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;background:rgba(46,196,168,.16);color:#5ED9BF;font-size:11px;font-weight:600}
+.dk-pill i{width:6px;height:6px;border-radius:50%;background:#5ED9BF;box-shadow:0 0 0 4px rgba(94,217,191,.18)}
+.dk-l{font-size:11px;color:rgba(255,255,255,.5);letter-spacing:.1em}
+.dk-timer{font-family:var(--serif);font-size:58px;font-weight:700;letter-spacing:.04em;line-height:1.05;margin-top:4px}
+.ringwrap{position:relative;width:186px;height:186px;margin:10px auto 0}
+.ringwrap svg{display:block}
+.ringtxt{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+.ringtxt b{font-family:var(--serif);font-size:34px;font-weight:700}
+.ringtxt span{font-size:11px;color:rgba(255,255,255,.55)}
+.dk-chip{display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.1);border-radius:14px;padding:10px 14px;font-size:12px;margin-top:12px}
+.dk-chip b{font-weight:600;color:#5ED9BF}
+.dk-feed{margin-top:10px;display:flex;flex-direction:column;gap:7px}
+.dk-feed div{display:flex;gap:10px;font-size:12px;color:rgba(255,255,255,.78)}
+.dk-feed i{font-family:var(--mono);font-style:normal;font-size:11px;color:rgba(255,255,255,.42);flex:none}
+.dk-feed em{font-style:normal;color:#F08A97;margin-right:4px}
+.dk-actions{display:flex;gap:10px;margin-top:14px}
+.dk-actions .btn{flex:1}
+.btn.white{background:#fff;color:var(--ink)}
+
+/* S7 悬浮窗 + 小红书 mock */
+.xhs{position:relative;width:100%;height:100%;background:linear-gradient(165deg,#34485A 0%,#1C2A36 52%,#101820 100%);color:#fff;display:flex;flex-direction:column}
+.xhs-top{display:flex;justify-content:space-between;align-items:center;padding:52px 18px 0;font-size:15px;font-weight:600}
+.xhs-top .tabs span{opacity:.55;margin-right:14px}
+.xhs-top .tabs span.on{opacity:1;font-weight:700;border-bottom:2px solid #fff;padding-bottom:3px}
+.xhs-author{display:flex;align-items:center;gap:9px;padding:18px 20px 0;font-size:13px}
+.xhs-author i{width:32px;height:32px;border-radius:50%;background:rgba(255,255,255,.2);display:flex;align-items:center;justify-content:center;font-style:normal;font-size:13px;font-weight:700}
+.xhs-author em{font-style:normal;font-size:11px;padding:3px 10px;border-radius:999px;border:1px solid rgba(255,255,255,.45);margin-left:6px}
+.xhs-cover{flex:1;margin:16px 20px 0;border-radius:22px;background:linear-gradient(140deg,rgba(255,255,255,.16),rgba(255,255,255,.04));border:1px solid rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center;position:relative}
+.xhs-cover span{font-family:var(--serif);font-size:30px;letter-spacing:.2em;color:rgba(255,255,255,.28)}
+.xhs-cover small{position:absolute;left:14px;bottom:12px;font-size:11px;color:rgba(255,255,255,.5)}
+.xhs-rail{position:absolute;right:14px;bottom:118px;display:flex;flex-direction:column;gap:16px;align-items:center}
+.xhs-rail div{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11px;color:rgba(255,255,255,.86)}
+.xhs-rail svg{width:26px;height:26px;fill:none;stroke:#fff;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.xhs-cap{padding:12px 78px 0 20px;font-size:14px;line-height:1.5;font-weight:600}
+.xhs-tags{padding:4px 20px 14px;font-size:12px;color:rgba(255,255,255,.62)}
+.xhs-prog{height:2px;background:rgba(255,255,255,.15);margin:0 20px 12px;border-radius:2px}
+.xhs-prog i{display:block;width:46%;height:100%;background:#fff;border-radius:2px}
+/* 悬浮球 */
+.ball{position:absolute;right:10px;top:290px;width:46px;height:46px;border-radius:50%;background:var(--crimson);box-shadow:0 8px 20px rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;z-index:6;border:2px solid rgba(255,255,255,.85)}
+.ball svg{width:24px;height:24px}
+.ball-ring{position:absolute;right:4px;top:284px;width:58px;height:58px;border-radius:50%;border:1.5px dashed rgba(255,255,255,.4);z-index:5}
+/* 展开面板 */
+.fpanel{position:absolute;left:10px;right:10px;bottom:26px;background:rgba(20,32,43,.94);border:1px solid rgba(255,255,255,.14);border-radius:20px;padding:14px 15px;z-index:8;color:#fff;backdrop-filter:blur(8px)}
+.fp-h{display:flex;justify-content:space-between;align-items:center}
+.fp-now{display:flex;align-items:center;gap:8px;font-size:12px;color:rgba(255,255,255,.78);margin-top:9px}
+.fp-now b{color:#5ED9BF;font-weight:600}
+.fp-bar{height:5px;border-radius:3px;background:rgba(255,255,255,.14);margin-top:9px;overflow:hidden}
+.fp-bar i{display:block;height:100%;width:56%;background:#D7263D;border-radius:3px}
+.fp-acts{display:flex;gap:8px;margin-top:11px}
+.fp-acts button{flex:1;height:36px;border-radius:11px;font-family:var(--sans);font-size:12px;font-weight:600;border:0}
+.fp-acts .p{background:#fff;color:var(--ink)}
+.fp-acts .s{background:transparent;color:#FF8C9B;border:1px solid rgba(255,140,155,.6)}
+.fp-tip{position:absolute;left:20px;right:20px;bottom:246px;font-size:11px;color:rgba(255,255,255,.55);text-align:center;z-index:6}
+
+/* S8 搜索列表 */
+.searchbar{display:flex;align-items:center;gap:8px;background:#fff;border:1px solid var(--line);border-radius:14px;padding:10px 13px;font-size:13px;margin-bottom:10px}
+.searchbar svg{width:16px;height:16px;fill:none;stroke:var(--ink3);stroke-width:1.8;stroke-linecap:round}
+.searchbar b{font-weight:600}
+.searchbar span{margin-left:auto;font-size:11px;color:var(--ink3)}
+.stepline{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--ink3);margin-bottom:12px}
+.stepline b{color:var(--crimson);font-weight:600}
+.stepline i{flex:1;height:1px;background:#DDE3DF}
+.note{display:flex;gap:11px;padding:11px 0;border-top:1px solid #EEF1EE}
+.note:first-of-type{border-top:0}
+.note-c{width:78px;height:100px;border-radius:12px;background:linear-gradient(140deg,#E3E9E5,#CFD9D4);flex:none;display:flex;align-items:center;justify-content:center;font-family:var(--serif);font-size:13px;color:#7C8B92;letter-spacing:.1em}
+.note-c.v{background:linear-gradient(140deg,#2F4254,#1A2836);color:rgba(255,255,255,.55);position:relative}
+.note-c.v::after{content:"";position:absolute;width:0;height:0;border-left:11px solid rgba(255,255,255,.85);border-top:7px solid transparent;border-bottom:7px solid transparent;margin-left:3px}
+.note-t{flex:1;min-width:0;display:flex;flex-direction:column}
+.note-t b{font-size:13px;font-weight:600;line-height:1.4}
+.note-m{font-size:11px;color:var(--ink3);margin-top:4px}
+.note-s{margin-top:auto;display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--ink3)}
+.tag{display:inline-block;font-size:10px;font-weight:600;padding:1px 7px;border-radius:6px}
+.tag.a{background:#E8ECE8;color:var(--ink2)}
+.tag.e{background:var(--crimson2);color:var(--crimson)}
+.tag.r{background:var(--teal2);color:var(--teal)}
+.tag.v{background:#1B2A38;color:#fff}
+
+/* S9 异常处理 */
+.ex{display:flex;align-items:center;gap:11px;padding:11px 0;border-top:1px solid #EEF1EE}
+.ex:first-of-type{border-top:0}
+.ex-ic{width:36px;height:36px;border-radius:11px;background:#F1F4F1;display:flex;align-items:center;justify-content:center;font-size:15px;flex:none}
+.ex-t{flex:1;min-width:0}
+.ex-t b{font-size:13px;font-weight:600;display:block}
+.ex-t small{font-size:11px;color:var(--ink3);display:block;margin-top:1px}
+.ex-s{font-size:11px;font-weight:600;color:var(--ink2);background:#EEF1EE;border-radius:8px;padding:4px 8px;flex:none}
+.ex-s.auto{background:var(--teal2);color:var(--teal)}
+.ex-s.wait{background:var(--amber2);color:var(--amber)}
+
+/* S10 关键词库 */
+.kw{padding:12px 0;border-top:1px solid #EEF1EE}
+.kw:first-of-type{border-top:0}
+.kw-h{display:flex;align-items:center;gap:8px}
+.kw-h b{font-size:14px;font-weight:600}
+.kw-h .pill{margin-left:auto}
+.kw-m{display:flex;gap:14px;font-size:11px;color:var(--ink3);margin-top:6px}
+.kw-m b{color:var(--ink2);font-weight:600}
+.kw-bar{height:4px;border-radius:2px;background:#EDF0ED;margin-top:8px;overflow:hidden}
+.kw-bar i{display:block;height:100%;background:var(--teal);border-radius:2px}
+
+/* S11 日志 */
+.tli{display:flex;gap:10px;padding:8px 0;position:relative}
+.tli .t{font-family:var(--mono);font-size:11px;color:var(--ink3);width:54px;flex:none;padding-top:2px}
+.tli .tx{flex:1;font-size:12.5px;line-height:1.5;padding-left:12px;border-left:2px solid #E1E6E1}
+.tli .tx p{margin:3px 0 0;color:var(--ink2)}
+
+/* S12 告警 */
+.alert{padding:14px 15px}
+.alert+.alert{margin-top:11px}
+.alert-h{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.alert-h b{font-size:13.5px;font-weight:700;flex:1;line-height:1.35}
+.alert p{margin:0;font-size:12.5px;line-height:1.6;color:var(--ink2)}
+.alert-a{display:flex;gap:8px;margin-top:11px}
+.alert-a .btn{height:34px;font-size:12px;border-radius:10px}
+.alert.warn{border-color:#F0DDBE;background:#FFFBF4}
+.alert.done{opacity:.72}
+
+/* S13 账号设备 */
+.dev{display:flex;gap:12px;align-items:center}
+.dev-ic{width:46px;height:46px;border-radius:14px;background:var(--ink);color:#fff;display:flex;align-items:center;justify-content:center;flex:none}
+.dev-ic svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dev-n{font-size:14px;font-weight:700}
+.dev-s{font-size:11.5px;color:var(--ink3);margin-top:2px}
+.acc{display:flex;gap:12px;align-items:center}
+.acc .ava{width:40px;height:40px;font-size:16px;background:var(--crimson);font-family:var(--sans)}
+.acc.off .ava{background:#C7CECB}
+.acc.off{opacity:.78}
+
+/* S14 权限引导 */
+.perm{display:flex;align-items:center;gap:11px;padding:12px 0;border-top:1px solid #EEF1EE}
+.perm:first-of-type{border-top:0}
+.perm-n{width:24px;height:24px;border-radius:50%;background:var(--teal);color:#fff;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex:none}
+.perm-n.todo{background:#E3E7E3;color:var(--ink3)}
+.perm-t{flex:1;min-width:0}
+.perm-t b{font-size:13px;font-weight:600;display:block}
+.perm-t small{font-size:11px;color:var(--ink3);display:block;margin-top:1px}
+.perm-a{font-size:12px;font-weight:600;color:var(--crimson);flex:none}
+.perm-a.done{color:var(--teal)}
+.prog{height:5px;border-radius:3px;background:#E6EAE6;overflow:hidden;margin-top:8px}
+.prog i{display:block;height:100%;background:var(--teal);border-radius:3px}
+
+/* S15 设置 */
+.sl-label{font-size:11px;font-weight:700;color:var(--ink3);letter-spacing:.1em;margin:14px 4px 6px}
+.sl-label:first-child{margin-top:0}
+
+/* S16 数据 */
+.trend{display:flex;align-items:flex-end;gap:10px;height:92px;margin-top:14px;padding:0 4px}
+.trend div{flex:1;display:flex;flex-direction:column;align-items:center;gap:5px;font-size:10px;color:var(--ink3);height:100%;justify-content:flex-end}
+.trend i{width:100%;border-radius:5px 5px 0 0;background:#D7DEDA;display:block}
+.trend i.hot{background:var(--crimson)}
+
+/* ============ Web 设备池 ============ */
+.web{width:1440px;height:900px;border-radius:22px;overflow:hidden;background:#F4F5F2;display:flex;box-shadow:0 30px 70px rgba(23,35,46,.22),0 0 0 1px rgba(23,35,46,.06);font-size:13px}
+.w-s{width:220px;flex:none;background:var(--ink);color:#fff;padding:26px 18px;display:flex;flex-direction:column}
+.w-logo{display:flex;align-items:center;gap:10px;font-family:var(--serif);font-size:22px;font-weight:700;letter-spacing:.1em;padding:0 8px 24px}
+.w-logo svg{width:30px;height:30px}
+.w-nav{display:flex;flex-direction:column;gap:2px}
+.w-nav a{font-size:13px;color:rgba(255,255,255,.62);padding:10px 12px;border-radius:10px;text-decoration:none}
+.w-nav a.on{background:rgba(255,255,255,.1);color:#fff;font-weight:600}
+.w-auth{margin-top:auto;border:1px solid rgba(255,255,255,.14);border-radius:14px;padding:12px}
+.w-auth-t{font-size:12px;font-weight:700;color:#5ED9BF}
+.w-auth-d{font-size:11px;color:rgba(255,255,255,.55);margin-top:4px;font-family:var(--mono)}
+.w-m{flex:1;display:flex;flex-direction:column;min-width:0}
+.w-top{display:flex;justify-content:space-between;align-items:center;padding:22px 28px 16px}
+.w-h{font-family:var(--serif);font-size:24px;font-weight:700;letter-spacing:.04em}
+.w-sub{font-size:12px;color:var(--ink3);margin-top:3px}
+.w-actions{display:flex;align-items:center;gap:10px}
+.w-stop{background:var(--crimson);color:#fff;border:0;border-radius:12px;height:38px;padding:0 16px;font-family:var(--sans);font-size:13px;font-weight:600;letter-spacing:.04em}
+.w-body{flex:1;padding:0 28px 24px;display:flex;flex-direction:column;gap:18px;min-height:0}
+.w-kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.w-kpi{background:#fff;border:1px solid var(--line);border-radius:16px;padding:16px 18px}
+.w-kpi-l{font-size:12px;color:var(--ink3)}
+.w-kpi-v{font-family:var(--serif);font-size:34px;font-weight:700;line-height:1.2;margin-top:4px}
+.w-kpi-v small{font-size:17px;color:var(--ink3);font-weight:400}
+.w-kpi-v.warn{color:var(--amber)}
+.w-cols{flex:1;display:grid;grid-template-columns:1fr 340px;gap:18px;min-height:0}
+.w-sec{font-size:12px;font-weight:700;color:var(--ink2);letter-spacing:.08em;margin-bottom:10px}
+.w-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.w-dev{background:#fff;border:1px solid var(--line);border-radius:16px;padding:16px}
+.w-dev-h{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.w-dev-h b{font-size:14px}
+.w-dev-a{font-size:12px;color:var(--ink2)}
+.w-dev-bar{height:5px;border-radius:3px;background:#E9EDE9;margin:10px 0 8px;overflow:hidden}
+.w-dev-bar i{display:block;height:100%;background:var(--crimson);border-radius:3px}
+.w-dev-f{display:flex;justify-content:space-between;font-size:11.5px;color:var(--ink3);font-family:var(--mono)}
+.w-dev-b{display:flex;gap:8px;margin-top:12px}
+.w-dev-b span{font-size:12px;padding:5px 12px;border-radius:9px;border:1px solid var(--line);color:var(--ink2)}
+.w-dev-b span.pri{background:var(--ink);color:#fff;border-color:var(--ink)}
+.w-alert{background:#FFFBF4;border:1px solid #F0DDBE;border-radius:14px;padding:13px 14px}
+.w-alert b{display:block;font-size:13px}
+.w-alert span{display:block;font-size:12px;color:var(--ink2);margin-top:4px;line-height:1.5}
+.w-ev{display:flex;gap:10px;font-size:12px;color:var(--ink2);padding:7px 0;border-bottom:1px solid #EAEEE9}
+.w-ev i{font-family:var(--mono);font-style:normal;font-size:11px;color:var(--ink3);flex:none}
+
+/* ============ 画布 Chrome ============ */
+.chrome{position:fixed;z-index:20}
+.top{top:0;left:0;right:0;height:56px;display:flex;align-items:center;gap:18px;padding:0 20px;background:rgba(244,245,242,.88);backdrop-filter:blur(10px);border-bottom:1px solid rgba(23,35,46,.08)}
+.brand{display:flex;align-items:center;gap:9px;flex:none}
+.brand svg{width:26px;height:26px}
+.brand b{font-family:var(--serif);font-size:19px;letter-spacing:.1em}
+.brand span{font-size:12px;color:var(--ink3);margin-left:4px;letter-spacing:.02em}
+.chips-nav{display:flex;gap:3px;overflow-x:auto;scrollbar-width:none;min-width:0}
+.chips-nav::-webkit-scrollbar{display:none}
+.chips-nav button{white-space:nowrap;border:0;background:transparent;font-family:var(--sans);font-size:12px;color:var(--ink2);padding:6px 10px;border-radius:999px;cursor:pointer}
+.chips-nav button:hover{background:rgba(23,35,46,.06)}
+.chips-nav button.on{background:var(--ink);color:#fff}
+.hint{bottom:16px;left:20px;font-size:12px;color:var(--ink2);background:rgba(244,245,242,.8);padding:5px 11px;border-radius:999px;pointer-events:none}
+.zoombar{bottom:16px;right:20px;display:flex;align-items:center;gap:2px;background:#fff;border:1px solid rgba(23,35,46,.1);border-radius:999px;padding:5px;box-shadow:0 8px 24px rgba(23,35,46,.12)}
+.zoombar button{border:0;background:transparent;width:32px;height:32px;border-radius:50%;font-size:18px;color:var(--ink);cursor:pointer;font-family:var(--sans);line-height:1}
+.zoombar button:hover{background:rgba(23,35,46,.07)}
+.zoombar #zoomLabel{font-family:var(--mono);font-size:12px;width:46px;text-align:center;color:var(--ink2)}
+.zoombar #fit{width:auto;border-radius:999px;padding:0 12px;font-size:12px;font-weight:600}
+
+@media (prefers-reduced-motion: reduce){ #world.anim{transition:none} }
+</style>
+</head>
+<body>
+
+<div id="vp">
+  <div id="world">
+
+    <!-- ===== 设计说明卡 ===== -->
+    <div class="legend" data-id="L0">
+      <div class="lg-k">UI 设计稿 · v0.2 · 2026.12 · 16 屏 + Web</div>
+      <div class="lg-t">潮汐</div>
+      <div class="lg-en">TIDE</div>
+      <p class="lg-p">小红书观看自动化 · 合规控制台。按问题清单重做：悬浮窗、垂直赛道、关键词、图文/视频、随机互动、异常处理、权限引导全部落进界面。</p>
+      <div class="lg-h">设计原则</div>
+      <ol class="lg-list">
+        <li><b>合规可见</b>　授权范围拆成三段（观看 / 搜索 / 互动），未授权的开关一律锁定。</li>
+        <li><b>状态先行</b>　在跑吗、跑了多久、在看什么、还剩多少额度。</li>
+        <li><b>随时熔断</b>　运行页、悬浮窗、设置页三处都能一键停。</li>
+        <li><b>风险分级</b>　互动是高风险动作，单独一屏、单独授权、单独上限。</li>
+      </ol>
+      <div class="lg-h">状态与异常规范</div>
+      <table class="lg-tbl">
+        <tr><td>颜色</td><td>墨绿=正常/已授权 · 琥珀=提醒/待处理 · 朱红=异常/熔断</td></tr>
+        <tr><td>反馈</td><td>按钮文案与结果一致；错误说人话并给出下一步</td></tr>
+        <tr><td>空态</td><td>先告诉用户缺什么权限、去哪开，而不是"暂无数据"</td></tr>
+      </table>
+      <div class="lg-h">色彩</div>
+      <div class="sw">
+        <i style="background:#17232E"></i><i style="background:#F4F5F2;border:1px solid #E3E7E3"></i><i style="background:#D7263D"></i><i style="background:#1E7A6B"></i><i style="background:#B4690E"></i>
+      </div>
+      <div class="lg-f">字体：宋体（标题 / 大数字）· 系统无衬线（界面）· 等宽（编号 / 日志）</div>
+    </div>
+
+    <!-- ===== 用户流程带 ===== -->
+    <div class="flow">
+      <div class="fn"><b>STEP 01</b>授权确认</div><span class="fa"></span>
+      <div class="fn"><b>STEP 02</b>权限引导</div><span class="fa"></span>
+      <div class="fn"><b>STEP 03</b>赛道与关键词</div><span class="fa"></span>
+      <div class="fn"><b>STEP 04</b>节奏与上限</div><span class="fa"></span>
+      <div class="fn opt"><b>STEP 05 · 可选</b>互动授权</div><span class="fa"></span>
+      <div class="fn"><b>STEP 06</b>启动运行</div><span class="fa"></span>
+      <div class="fn"><b>STEP 07</b>悬浮窗控制</div><span class="fa"></span>
+      <div class="fn"><b>STEP 08</b>日志 / 告警</div><span class="fa"></span>
+      <div class="fn"><b>STEP 09</b>复盘</div>
+    </div>
+
+    <!-- ===== 第一行：配置与启动 ===== -->
+    <div class="sec" style="top:-236px;left:0">
+      <h2>一 · 配置与启动</h2>
+      <p>授权范围 → 今日概览 → 赛道与内容 → 节奏与上限 → 互动（需单独授权）</p>
+    </div>
+
+    <!-- S1 授权与启动 -->
+    <figure class="frame phone" data-id="S1" style="left:0;top:0;margin:0">
+      <figcaption class="cap"><span class="cap-i">01</span><span class="cap-t">授权与启动</span><span class="cap-d">授权范围拆三段：观看 / 搜索 / 互动</span></figcaption>
+      <div class="screen">
+        <div class="st"><span>9:41</span><svg width="54" height="12" viewBox="0 0 54 12" fill="currentColor"><rect x="0" y="8" width="2.5" height="4" rx="1"/><rect x="4" y="6" width="2.5" height="6" rx="1"/><rect x="8" y="3.5" width="2.5" height="8.5" rx="1"/><rect x="12" y="1" width="2.5" height="11" rx="1"/><path d="M22 4.2a6 6 0 0 1 7.5 0l-1 1.2a4.4 4.4 0 0 0-5.5 0z"/><circle cx="25.7" cy="9" r="1.3"/><rect x="36" y="1" width="15" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="38" y="3" width="9" height="6" rx="1"/><rect x="52" y="4" width="2" height="4" rx="1"/></svg></div>
+        <div class="bd">
+          <svg class="m1-brand" viewBox="0 0 58 58"><circle cx="29" cy="29" r="29" fill="#D7263D"/><path d="M13 30c5-5 9-5 14 0s9 5 14 0" stroke="#fff" stroke-width="2.8" fill="none" stroke-linecap="round"/><path d="M13 37c5-5 9-5 14 0s9 5 14 0" stroke="#fff" stroke-width="2.8" fill="none" stroke-linecap="round" opacity=".5"/></svg>
+          <div class="m1-title">潮汐</div>
+          <div class="m1-sub">小红书观看自动化 · 合规控制台</div>
+
+          <div class="card" style="margin-top:20px">
+            <div class="row" style="margin-bottom:4px"><span class="ct">授权状态</span><span class="pill ok"><i class="dot"></i>已备案</span></div>
+            <div class="kv"><span>授权方</span><b>潮汐新媒体工作室</b></div>
+            <div class="kv"><span>有效期</span><b>2026-12-01 — 2027-05-31</b></div>
+            <div class="kv"><span>备案编号</span><b class="mono">AUTH-2026-1201</b></div>
+          </div>
+
+          <div class="card">
+            <div class="ct" style="margin-bottom:2px">授权范围</div>
+            <div class="scope"><i>✓</i><div>观看与滑动<small>推荐页、视频与图文详情</small></div><b style="color:var(--teal)">已授权</b></div>
+            <div class="scope"><i>✓</i><div>搜索与话题浏览<small>关键词搜索、话题页、同行主页</small></div><b style="color:var(--teal)">已授权</b></div>
+            <div class="scope lock"><i>–</i><div>互动动作<small>点赞、收藏、评论、关注</small></div><b style="color:var(--ink3)">需单独授权</b></div>
+          </div>
+
+          <div class="card">
+            <div class="ct" style="margin-bottom:4px">开始前请确认</div>
+            <div class="chk"><i>✓</i><span>使用自有账号，不用于他人账号</span></div>
+            <div class="chk"><i>✓</i><span>已阅读授权范围，互动功能保持锁定</span></div>
+            <div class="chk"><i>✓</i><span>单日观看不超过 4 小时，超限自动停止</span></div>
+          </div>
+
+          <button class="btn" style="margin-top:14px">进入控制台</button>
+          <div class="fine">授权文件已加密存档 · 仅本机可查看</div>
+        </div>
+        <div class="hi"></div>
+      </div>
+    </figure>
+
+    <div class="arrow" style="left:400px;top:420px;width:132px"></div>
+
+    <!-- S2 今日概览 -->
+    <figure class="frame phone" data-id="S2" style="left:540px;top:0;margin:0">
+      <figcaption class="cap"><span class="cap-i">02</span><span class="cap-t">今日概览</span><span class="cap-d">状态、额度、节奏，加三个快捷入口</span></figcaption>
+      <div class="screen">
+        <div class="st"><span>9:41</span><svg width="54" height="12" viewBox="0 0 54 12" fill="currentColor"><rect x="0" y="8" width="2.5" height="4" rx="1"/><rect x="4" y="6" width="2.5" height="6" rx="1"/><rect x="8" y="3.5" width="2.5" height="8.5" rx="1"/><rect x="12" y="1" width="2.5" height="11" rx="1"/><path d="M22 4.2a6 6 0 0 1 7.5 0l-1 1.2a4.4 4.4 0 0 0-5.5 0z"/><circle cx="25.7" cy="9" r="1.3"/><rect x="36" y="1" width="15" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="38" y="3" width="9" height="6" rx="1"/><rect x="52" y="4" width="2" height="4" rx="1"/></svg></div>
+        <div class="bd">
+          <div class="row" style="margin-top:6px">
+            <div>
+              <div class="h1">下午好，阿达</div>
+              <div class="muted" style="margin-top:3px">12月22日 周二 · 小红书 8.61</div>
+            </div>
+            <div class="ava">达</div>
+          </div>
+
+          <div class="card hero">
+            <div class="row"><span class="pill run"><i class="dot"></i>运行中</span><span class="muted">@潮汐笔记 · 家居</span></div>
+            <div class="bignum">2<span class="unit">h</span>14<span class="unit">m</span></div>
+            <div class="muted">今日观看 · 上限 4 小时</div>
+            <div class="bar"><i style="width:56%"></i></div>
+            <div class="row" style="margin-top:14px">
+              <button class="btn ghost sm" style="flex:1">暂停</button>
+              <button class="btn dark sm" style="flex:1">结束本次</button>
+            </div>
+          </div>
+
+          <div class="grid2">
+            <div class="card"><div class="stat-n">312</div><div class="stat-l">滑动次数</div></div>
+            <div class="card"><div class="stat-n">9.4<small>s</small></div><div class="stat-l">平均停留</div></div>
+            <div class="card"><div class="stat-n">2</div><div class="stat-l">异常恢复</div></div>
+            <div class="card"><div class="stat-n">1h46m</div><div class="stat-l">今日剩余额度</div></div>
+          </div>
+
+          <div class="quick">
+            <div>赛道与关键词<small>家居 · 6 个词</small></div>
+            <div>节奏与上限<small>标准档</small></div>
+            <div>互动动作<small style="color:var(--ink3)">未授权 · 锁定</small></div>
+          </div>
+
+          <div class="card" style="margin-top:11px">
+            <div class="row"><span class="ct">今日节奏</span><span class="muted">每小时观看分钟</span></div>
+            <div class="bars">
+              <i style="height:4%"></i><i style="height:4%"></i><i style="height:4%"></i><i style="height:4%"></i><i style="height:4%"></i><i style="height:4%"></i><i style="height:4%"></i><i style="height:12%"></i><i style="height:38%"></i><i style="height:66%"></i><i style="height:84%"></i><i style="height:72%"></i><i style="height:54%"></i><i style="height:60%"></i><i class="hot" style="height:96%"></i><i class="hot" style="height:86%"></i><i style="height:70%"></i><i style="height:62%"></i><i style="height:48%"></i><i style="height:34%"></i><i style="height:8%"></i><i style="height:4%"></i><i style="height:4%"></i><i style="height:4%"></i>
+            </div>
+          </div>
+        </div>
+        <nav class="nav">
+          <a class="on"><span class="ic"><svg viewBox="0 0 24 24"><path d="M4 10.8 12 4l8 6.8V19a1.5 1.5 0 0 1-1.5 1.5h-4V15h-5v5.5h-4A1.5 1.5 0 0 1 4 19z"/></svg></span>首页</a>
+          <a><span class="ic"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h9"/></svg></span>日志</a>
+          <a><span class="ic"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg></span>告警</a>
+          <a><span class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg></span>我的</a>
+        </nav>
+        <div class="hi"></div>
+      </div>
+    </figure>
+
+    <div class="arrow" style="left:940px;top:420px;width:132px"></div>
+
+    <!-- S3 赛道与内容 -->
+    <figure class="frame phone" data-id="S3" style="left:1080px;top:0;margin:0">
+      <figcaption class="cap"><span class="cap-i">03</span><span class="cap-t">赛道与内容</span><span class="cap-d">看什么、从哪进、图文视频各占多少</span></figcaption>
+      <div class="screen">
+        <div class="st"><span>9:41</span><svg width="54" height="12" viewBox="0 0 54 12" fill="currentColor"><rect x="0" y="8" width="2.5" height="4" rx="1"/><rect x="4" y="6" width="2.5" height="6" rx="1"/><rect x="8" y="3.5" width="2.5" height="8.5" rx="1"/><rect x="12" y="1" width="2.5" height="11" rx="1"/><path d="M22 4.2a6 6 0 0 1 7.5 0l-1 1.2a4.4 4.4 0 0 0-5.5 0z"/><circle cx="25.7" cy="9" r="1.3"/><rect x="36" y="1" width="15" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="38" y="3" width="9" height="6" rx="1"/><rect x="52" y="4" width="2" height="4" rx="1"/></svg></div>
+        <div class="bd">
+          <div class="row topbar"><span class="back">‹</span><span class="h2">赛道与内容</span><span class="link">保存</span></div>
+
+          <div class="card">
+            <div class="row"><span class="ct">当前赛道</span><span class="pill ok"><i class="dot"></i>家居 · 收纳</span></div>
+            <div class="chips" style="margin-top:10px">
+              <span class="on">家居</span><span>美妆</span><span>母婴</span><span>数码</span><span>美食</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row"><span class="ct">关键词</span><span class="link">管理词库 ›</span></div>
+            <div class="chips" style="margin-top:9px">
+              <span>家居收纳</span><span>收纳技巧</span><span>衣柜整理</span><span>小户型收纳</span><span>玄关柜</span><span>厨房收纳</span><span class="add">＋ 添加</span>
+            </div>
+            <div class="muted" style="margin-top:8px">6 个词轮换使用 · 同一词 30 分钟内不重复</div>
+          </div>
+
+          <div class="card">
+            <div class="row"><span class="ct">从哪进</span><span class="muted">权重</span></div>
+            <div class="wrow"><span>搜索词</span><div class="wbar"><i style="width:50%;background:var(--crimson)"></i></div><b>50%</b></div>
+            <div class="wrow"><span>话题页</span><div class="wbar"><i style="width:25%;background:var(--ink)"></i></div><b>25%</b></div>
+            <div class="wrow"><span>同行主页</span><div class="wbar"><i style="width:15%;background:var(--teal)"></i></div><b>15%</b></div>
+            <div class="wrow"><span>推荐页</span><div class="wbar"><i style="width:10%;background:#B9C3BF"></i></div><b>10%</b></div>
+          </div>
+
+          <div class="card">
+            <div class="row"><span class="ct">内容类型</span><span class="muted">占比</span></div>
+            <div class="wrow"><span>视频</span><div class="wbar"><i style="width:60%;background:var(--crimson)"></i></div><b>60%</b></div>
+            <div class="wrow"><span>图文</span><div class="wbar"><i style="width:40%;background:var(--ink)"></i></div><b>40%</b></div>
+            <div class="row togrow"><span>跳过直播 / 广告 / 商品卡</span><span class="tog"></span></div>
+            <div class="row togrow"><span>同一篇不重复看（去重）</span><span class="tog"></span></div>
+          </div>
+        </div>
+        <div class="hi"></div>
+      </div>
+    </figure>
+
+    <div class="arrow" style="left:1480px;top:420px;width:132px"></div>
+
+    <!-- S4 节奏与上限 -->
+    <figure class="frame phone" data-id="S4" style="left:1620px;top:0;margin:0">
+      <figcaption class="cap"><span class="cap-i">04</span><span class="cap-t">节奏与上限</span><span class="cap-d">视频停多久、图文翻几张、一天最多多少</span></figcaption>
+      <div class="screen">
+        <div class="st"><span>9:41</span><svg width="54" height="12" viewBox="0 0 54 12" fill="currentColor"><rect x="0" y="8" width="2.5" height="4" rx="1"/><rect x="4" y="6" width="2.5" height="6" rx="1"/><rect x="8" y="3.5" width="2.5" height="8.5" rx="1"/><rect x="12" y="1" width="2.5" height="11" rx="1"/><path d="M22 4.2a6 6 0 0 1 7.5 0l-1 1.2a4.4 4.4 0 0 0-5.5 0z"/><circle cx="25.7" cy="9" r="1.3"/><rect x="36" y="1" width="15" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="38" y="3" width="9" height="6" rx="1"/><rect x="52" y="4" width="2" height="4" rx="1"/></svg></div>
+        <div class="bd">
+          <div class="row topbar"><span class="back">‹</span><span class="h2">节奏与上限</span><span class="link">保存</span></div>
+
+          <div class="seg"><span>温和</span><span class="on">标准</span><span>活跃</span></div>
+
+          <div class="card">
+            <div class="ct" style="margin-bottom:2px">观看节奏</div>
+            <div class="kv"><span>视频单次停留</span><b>3 – 15 秒</b></div>
+            <div class="sl"><i style="left:8%;width:64%"></i><b style="left:8%"></b><b style="left:72%"></b></div>
+            <div class="kv" style="margin-top:10px"><span>视频最短观看</span><b>5 秒</b></div>
+            <div class="kv"><span>滑动间隔</span><b>1.5 – 4 秒</b></div>
+            <div class="sl"><i style="left:10%;width:52%"></i><b style="left:10%"></b><b style="left:62%"></b></div>
+            <div class="kv" style="margin-top:10px"><span>图文翻页</span><b>1 – 4 张 · 每张 2 – 6 秒</b></div>
+            <div class="row togrow"><span>视频自动连播时暂停等待</span><span class="tog"></span></div>
+          </div>
+
+          <div class="card">
+            <div class="ct" style="margin-bottom:2px">每日上限</div>
+            <div class="kv"><span>单日观看</span><b>4 小时</b></div>
+            <div class="sl"><i style="left:0;width:44%"></i><b style="left:44%"></b></div>
+            <div class="kv" style="margin-top:10px"><span>每小时最多</span><b>40 分钟</b></div>
+            <div class="kv"><span>单日滑动</span><b>≤ 400 次</b></div>
+            <div class="kv"><span>连续观看后休息</span><b>每 50 分钟歇 10 分钟</b></div>
+            <div class="kv"><span>夜间静默</span><b>23:00 – 07:00</b></div>
+          </div>
+
+          <div class="fine">超过任一上限自动停止，并在告警中心记录</div>
+        </div>
+        <div class="hi"></div>
+      </div>
+    </figure>
+
+    <div class="arrow" style="left:2020px;top:420px;width:132px"></div>
+
+    <!-- S5 互动动作 -->
+    <figure class="frame phone" data-id="S5" style="left:2160px;top:0;margin:0">
+      <figcaption class="cap"><span class="cap-i">05</span><span class="cap-t">互动动作（需单独授权）</span><span class="cap-d">概率、上限、冷却；未授权时整屏锁定</span></figcaption>
+      <div class="screen">
+        <div class="st"><span>9:41</span><svg width="54" height="12" viewBox="0 0 54 12" fill="currentColor"><rect x="0" y="8" width="2.5" height="4" rx="1"/><rect x="4" y="6" width="2.5" height="6" rx="1"/><rect x="8" y="3.5" width="2.5" height="8.5" rx="1"/><rect x="12" y="1" width="2.5" height="11" rx="1"/><path d="M22 4.2a6 6 0 0 1 7.5 0l-1 1.2a4.4 4.4 0 0 0-5.5 0z"/><circle cx="25.7" cy="9" r="1.3"/><rect x="36" y="1" width="15" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="38" y="3" width="9" height="6" rx="1"/><rect x="52" y="4" width="2" height="4" rx="1"/></svg></div>
+        <div class="bd">
+          <div class="row topbar"><span class="back">‹</span><span class="h2">互动动作</span><span class="pill warn">高风险</span></div>
+
+          <div class="banner warn">
+            <div><b>当前授权不含互动动作</b>以下开关已锁定。如需开启，请补充书面授权并重新备案。</div>
+          </div>
+
+          <div class="card">
+            <div class="act">
+              <div class="act-ic"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-9.5A4 4 0 0 1 12 8a4 4 0 0 1 7 2.5C19 15.6 12 20 12 20z"/></svg></div>
+              <div class="act-t"><b>随机点赞</b><small>概率 15% · 上限 30 / 日 · 冷却 5 秒</small></div>
+              <span class="tog lock"></span>
+            </div>
+            <div class="act">
+              <div class="act-ic"><svg viewBox="0 0 24 24"><path d="m12 4 2.5 5.2 5.5.8-4 3.9.9 5.6L12 16.9 7.1 19.5 8 13.9 4 10l5.5-.8z"/></svg></div>
+              <div class="act-t"><b>收藏</b><small>概率 5% · 上限 10 / 日 · 收藏夹「默认」</small></div>
+              <span class="tog lock"></span>
+            </div>
+            <div class="act">
+              <div class="act-ic"><svg viewBox="0 0 24 24"><path d="M5 6h14a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H10l-4 3v-3H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z"/></svg></div>
+              <div class="act-t"><b>评论</b><small>概率 2% · 上限 5 / 日 · 话术库 12 条</small></div>
+              <span class="tog lock"></span>
+            </div>
+            <div class="act">
+              <div class="act-ic"><svg viewBox="0 0 24 24"><circle cx="10" cy="8.5" r="3.2"/><path d="M4 19a6 6 0 0 1 12 0M18 8v6M15 11h6"/></svg></div>
+              <div class="act-t"><b>关注</b><small>概率 1% · 上限 5 / 日 · 不自动取关</small></div>
+              <span class="tog lock"></span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row togrow" style="border-top:0"><span>先看够 5 秒再互动</span><span class="tog lock"></span></div>
+            <div class="row togrow"><span>互动前确认内容属于当前赛道</span><span class="tog lock"></span></div>
+            <div class="row togrow"><span>互动结果写入审计日志</span><span class="tog lock"></span></div>
+          </div>
+
+          <div class="fine">互动是最容易触发风控的动作 · 开启前需单独授权并设置上限</div>
+        </div>
+        <div class="hi"></div>
+      </div>
+    </figure>
+
+    <!-- ===== 第二行：运行与悬浮 ===== -->
+    <div class="sec" style="top:844px;left:0">
+      <h2>二 · 运行与悬浮</h2>
+      <p>运行中 → 悬浮窗 → 搜索浏览流程 → 异常处理 → 关键词库</p>
+    </div>
+
+    <!-- S6 运行中 -->
+    <figure class="frame phone" data-id="S6" style="left:0;top:1080px;margin:0">
+      <figcaption class="cap"><span class="cap-i">06</span><span class="cap-t">运行中</span><span class="cap-d">深色沉浸态：计时、额度环、在做什么、熔断</span></figcaption>
+      <div class="screen dark">
+        <div class="st"><span>9:41</span><svg width="54" height="12" viewBox="0 0 54 12" fill="currentColor"><rect x="0" y="8" width="2.5" height="4" rx="1"/><rect x="4" y="6" width="2.5" height="6" rx="1"/><rect x="8" y="3.5" width="2.5" height="8.5" rx="1"/><rect x="12" y="1" width="2.5" height="11" rx="1"/><path d="M22 4.2a6 6 0 0 1 7.5 0l-1 1.2a4.4 4.4 0 0 0-5.5 0z"/><circle cx="25.7" cy="9" r="1.3"/><rect x="36" y="1" width="15" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="38" y="3" width="9" height="6" rx="1"/><rect x="52" y="4" width="2" height="4" rx="1"/></svg></div>
+        <div class="bd">
+          <div class="row" style="margin-top:4px">
+            <span class="dk-pill"><i></i>运行中</span>
+            <span class="dk-l">任务 #A-1222</span>
+          </div>
+
+          <div style="margin-top:16px">
+            <div class="dk-l">已运行</div>
+            <div class="dk-timer">01:42:18</div>
+          </div>
+
+          <div class="ringwrap">
+            <svg width="186" height="186" viewBox="0 0 200 200">
+              <circle cx="100" cy="100" r="86" fill="none" stroke="rgba(255,255,255,.1)" stroke-width="9"/>
+              <circle cx="100" cy="100" r="86" fill="none" stroke="#D7263D" stroke-width="9" stroke-linecap="round" stroke-dasharray="540.4" stroke-dashoffset="313.4" transform="rotate(-90 100 100)"/>
+            </svg>
+            <div class="ringtxt"><b>42%</b><span>今日额度已用</span></div>
+          </div>
+
+          <div class="dk-chip"><span>当前 · 搜索「家居收纳」· 视频</span><b>停留 12.4s</b></div>
+
+          <div class="dk-feed">
+            <div><i>14:32:07</i><span>滑动 0.62 屏 · 停留 8.6 秒</span></div>
+            <div><i>14:31:58</i><span><em>恢复</em>关闭弹窗「青少年模式提示」</span></div>
+            <div><i>14:31:40</i><span>图文 · 翻至第 3 张 · 每张 4.2 秒</span></div>
+            <div><i>14:31:12</i><span>打开小红书 · 版本 8.61</span></div>
+          </div>
+
+          <div class="dk-actions">
+            <button class="btn white">暂停</button>
+            <button class="btn danger-o">熔断并停止</button>
+          </div>
+        </div>
+        <div class="hi" style="background:#fff"></div>
+      </div>
+    </figure>
+
+    <div class="arrow" style="left:400px;top:1500px;width:132px"></div>
+
+    <!-- S7 悬浮窗 -->
+    <figure class="frame phone" data-id="S7" style="left:540px;top:1080px;margin:0">
+      <figcaption class="cap"><span class="cap-i">07</span><span class="cap-t">悬浮窗</span><span class="cap-d">小红书界面上的悬浮球 + 展开面板，避让右侧互动栏</span></figcaption>
+      <div class="screen" style="background:#101820">
+        <div class="xhs">
+          <div class="xhs-top">
+            <div class="tabs"><span>关注</span><span class="on">发现</span><span>附近</span></div>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+          </div>
+          <div class="xhs-author"><i>家</i><span>家居研究所</span><em>关注</em></div>
+          <div class="xhs-cover"><span>封面</span><small>视频 · 00:38</small></div>
+          <div class="xhs-rail">
+            <div><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-9.5A4 4 0 0 1 12 8a4 4 0 0 1 7 2.5C19 15.6 12 20 12 20z"/></svg>1.2万</div>
+            <div><svg viewBox="0 0 24 24"><path d="m12 4 2.5 5.2 5.5.8-4 3.9.9 5.6L12 16.9 7.1 19.5 8 13.9 4 10l5.5-.8z"/></svg>3421</div>
+            <div><svg viewBox="0 0 24 24"><path d="M5 6h14a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H10l-4 3v-3H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z"/></svg>268</div>
+            <div><svg viewBox="0 0 24 24"><path d="M14 5 7 12l7 7M7 12h11"/></svg>分享</div>
+          </div>
+          <div class="xhs-cap">玄关柜这样分区，出门再也不翻箱倒柜</div>
+          <div class="xhs-tags">#家居收纳 #收纳技巧 #小户型</div>
+          <div class="xhs-prog"><i></i></div>
+          <div class="ball-ring"></div>
+          <div class="ball"><svg viewBox="0 0 24 24"><path d="M5 12.5c2.5-2.5 4.5-2.5 7 0s4.5 2.5 7 0" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M5 16.5c2.5-2.5 4.5-2.5 7 0s4.5 2.5 7 0" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" opacity=".55"/></svg></div>
+          <div class="fp-tip">悬浮球可拖动 · 自动避让右侧互动栏</div>
+          <div class="fpanel">
+            <div class="fp-h"><span class="dk-pill"><i></i>运行中 01:42</span><span style="font-size:11px;color:rgba(255,255,255,.5)">@潮汐笔记</span></div>
+            <div class="fp-now"><span>当前</span><b>视频 · 停留 12.4 秒</b><span style="margin-left:auto">2h14m / 4h</span></div>
+            <div class="fp-bar"><i></i></div>
+            <div class="fp-acts">
+              <button class="p">暂停</button>
+              <button class="p" style="background:rgba(255,255,255,.12);color:#fff">收起</button>
+              <button class="s">熔断</button>
+            </div>
+          </div>
+        </div>
+        <div class="hi" style="background:#fff"></div>
+      </div>
+    </figure>
+
+    <div class="arrow" style="left:940px;top:1500px;width:132px"></div>
+
+    <!-- S8 搜索浏览流程 -->
+    <figure class="frame phone" data-id="S8" style="left:1080px;top:1080px;margin:0">
+      <figcaption class="cap"><span class="cap-i">08</span><span class="cap-t">搜索浏览流程</span><span class="cap-d">搜索词 → 切 tab → 列表 → 详情 → 返回</span></figcaption>
+      <div class="screen">
+        <div class="st"><span>9:41</span><svg width="54" height="12" viewBox="0 0 54 12" fill="currentColor"><rect x="0" y="8" width="2.5" height="4" rx="1"/><rect x="4" y="6" width="2.5" height="6" rx="1"/><rect x="8" y="3.5" width="2.5" height="8.5" rx="1"/><rect x="12" y="1" width="2.5" height="11" rx="1"/><path d="M22 4.2a6 6 0 0 1 7.5 0l-1 1.2a4.4 4.4 0 0 0-5.5 0z"/><circle cx="25.7" cy="9" r="1.3"/><rect x="36" y="1" width="15" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="38" y="3" width="9" height="6" rx="1"/><rect x="52" y="4" width="2" height="4" rx="1"/></svg></div>
+        <div class="bd">
+          <div class="row topbar"><span class="h2">搜索浏览</span><span class="pill run"><i class="dot"></i>自动执行中</span></div>
+
+          <div class="searchbar">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+            <b>家居收纳</b>
+            <span>第 3 / 6 个词 · 22 分钟前</span>
+          </div>
+
+          <div class="stepline"><b>① 搜索</b><i></i><b>② 切 tab</b><i></i><b>③ 点进笔记</b><i></i><span>④ 停留 / 翻图</span><i></i><span>⑤ 返回</span></div>
+
+          <div class="filterbar">
+            <span class="chips" style="display:contents"><span>综合</span><span class="on">视频</span><span>图文</span></span>
+          </div>
+
+          <div class="card" style="padding:4px 14px">
+            <div class="note">
+              <div class="note-c v">封面</div>
+              <div class="note-t"><b>玄关柜这样分区，出门再也不翻箱倒柜</b><div class="note-m">家居研究所 · 1.2万赞</div><div class="note-s"><span class="tag v">视频 · 00:38</span><span>已看 ✓</span></div></div>
+            </div>
+            <div class="note">
+              <div class="note-c v">封面</div>
+              <div class="note-t"><b>小户型收纳｜5 个被忽略的角落</b><div class="note-m">阿布的收纳日常 · 8621赞</div><div class="note-s"><span class="tag v">视频 · 01:12</span><span style="color:var(--crimson)">当前 · 停留 12.4s</span></div></div>
+            </div>
+            <div class="note">
+              <div class="note-c">图文</div>
+              <div class="note-t"><b>衣柜换季整理清单（附尺寸）</b><div class="note-m">整理师小林 · 5304赞</div><div class="note-s"><span class="tag a">图文 · 6 张</span><span>待看</span></div></div>
+            </div>
+            <div class="note">
+              <div class="note-c">图文</div>
+              <div class="note-t"><b>厨房收纳的 3 个反常识做法</b><div class="note-m">住范儿 · 2.1万赞</div><div class="note-s"><span class="tag a">图文 · 8 张</span><span>已跳过 · 广告</span></div></div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top:11px">
+            <div class="kv"><span>本词已看</span><b>14 篇（视频 9 · 图文 5）</b></div>
+            <div class="kv"><span>平均停留</span><b>9.4 秒</b></div>
+            <div class="kv"><span>已去重跳过</span><b>3 篇</b></div>
+            <div class="kv"><span>广告 / 直播跳过</span><b>5 个</b></div>
+          </div>
+        </div>
+        <div class="hi"></div>
+      </div>
+    </figure>
+
+    <div class="arrow" style="left:1480px;top:1500px;width:132px"></div>
+
+    <!-- S9 异常处理 -->
+    <figure class="frame phone" data-id="S9" style="left:1620px;top:1080px;margin:0">
+      <figcaption class="cap"><span class="cap-i">09</span><span class="cap-t">异常处理</span><span class="cap-d">弹窗、直播、验证码、断网各自怎么处理</span></figcaption>
+      <div class="screen">
+        <div class="st"><span>9:41</span><svg width="54" height="12" viewBox="0 0 54 12" fill="currentColor"><rect x="0" y="8" width="2.5" height="4" rx="1"/><rect x="4" y="6" width="2.5" height="6" rx="1"/><rect x="8" y="3.5" width="2.5" height="8.5" rx="1"/><rect x="12" y="1" width="2.5" height="11" rx="1"/><path d="M22 4.2a6 6 0 0 1 7.5 0l-1 1.2a4.4 4.4 0 0 0-5.5 0z"/><circle cx="25.7" cy="9" r="1.3"/><rect x="36" y="1" width="15" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="38" y="3" width="9" height="6" rx="1"/><rect x="52" y="4" width="2" height="4" rx="1"/></svg></div>
+        <div class="bd">
+          <div class="row topbar"><span class="back">‹</span><span class="h2">异常处理</span><span class="link">策略</span></div>
+
+          <div class="card">
+            <div class="ex"><div class="ex-ic">✕</div><div class="ex-t"><b>开屏广告</b><small>等待 3 秒后点「跳过」</small></div><span class="ex-s auto">自动关闭</span></div>
+            <div class="ex"><div class="ex-ic">!</div><div class="ex-t"><b>青少年模式提示</b><small>点「我知道了」</small></div><span class="ex-s auto">自动关闭</span></div>
+            <div class="ex"><div class="ex-ic">↑</div><div class="ex-t"><b>版本更新弹窗</b><small>点「暂不更新」，记录版本</small></div><span class="ex-s auto">自动关闭</span></div>
+            <div class="ex"><div class="ex-ic">▶</div><div class="ex-t"><b>直播 / 广告 / 商品卡</b><small>识别后立即上滑</small></div><span class="ex-s auto">自动跳过</span></div>
+          </div>
+
+          <div class="card">
+            <div class="ex"><div class="ex-ic">⌨</div><div class="ex-t"><b>验证码 / 登录失效</b><small>暂停任务，通知人来处理</small></div><span class="ex-s wait">暂停等待</span></div>
+            <div class="ex"><div class="ex-ic">≈</div><div class="ex-t"><b>断网 / 加载超时</b><small>等 5 秒重试，3 次失败后暂停</small></div><span class="ex-s wait">重试 3 次</span></div>
+            <div class="ex"><div class="ex-ic">□</div><div class="ex-t"><b>App 被切到后台</b><small>重新拉起，回到推荐页</small></div><span class="ex-s auto">自动恢复</span></div>
+            <div class="ex"><div class="ex-ic">⏱</div><div class="ex-t"><b>页面卡住不动</b><small>等 8 秒无变化则上滑</small></div><span class="ex-s auto">自动恢复</span></div>
+          </div>
+
+          <div class="card">
+            <div class="row togrow" style="border-top:0"><span>误触「不感兴趣 / 举报」时立即撤销</span><span class="tog"></span></div>
+            <div class="row togrow"><span>异常时截图留证（已脱敏）</span><span class="tog off"></span></div>
+          </div>
+
+          <div class="fine">本次任务已自动处理 7 次异常 · 0 次需要人工</div>
+        </div>
+        <div class="hi"></div>
+      </div>
+    </figure>
+
+    <div class="arrow" style="left:2020px;top:1500px;width:132px"></div>
+
+    <!-- S10 关键词库 -->
+    <figure class="frame phone" data-id="S10" style="left:2160px;top:1080px;margin:0">
+      <figcaption class="cap"><span class="cap-i">10</span><span class="cap-t">关键词库</span><span class="cap-d">每个词的效果、轮换、排除词</span></figcaption>
+      <div class="screen">
+        <div class="st"><span>9:41</span><svg width="54" height="12" viewBox="0 0 54 12" fill="currentColor"><rect x="0" y="8" width="2.5" height="4" rx="1"/><rect x="4" y="6" width="2.5" height="6" rx="1"/><rect x="8" y="3.5" width="2.5" height="8.5" rx="1"/><rect x="12" y="1" width="2.5" height="11" rx="1"/><path d="M22 4.2a6 6 0 0 1 7.5 0l-1 1.2a4.4 4.4 0 0 0-5.5 0z"/><circle cx="25.7" cy="9" r="1.3"/><rect x="36" y="1" width="15" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="38" y="3" width="9" height="6" rx="1"/><rect x="52" y="4" width="2" height="4" rx="1"/></svg></div>
+        <div class="bd">
+          <div class="row topbar"><span class="back">‹</span><span class="h2">关键词库</span><span class="link">＋ 添加</span></div>
+
+          <div class="card" style="padding:4px 16px">
+            <div class="kw">
+              <div class="kw-h"><b>家居收纳</b><span class="pill run"><i class="dot"></i>使用中</span></div>
+              <div class="kw-m"><span>平均停留 <b>11.2s</b></span><span>已看 <b>14 篇</b></span><span>视频占比 <b>64%</b></span></div>
+              <div class="kw-bar"><i style="width:92%"></i></div>
+            </div>
+            <div class="kw">
+              <div class="kw-h"><b>收纳技巧</b><span class="pill ok">待轮换</span></div>
+              <div class="kw-m"><span>平均停留 <b>9.8s</b></span><span>已看 <b>22 篇</b></span><span>视频占比 <b>58%</b></span></div>
+              <div class="kw-bar"><i style="width:78%"></i></div>
+            </div>
+            <div class="kw">
+              <div class="kw-h"><b>衣柜整理</b><span class="pill ok">待轮换</span></div>
+              <div class="kw-m"><span>平均停留 <b>8.4s</b></span><span>已看 <b>17 篇</b></span><span>视频占比 <b>41%</b></span></div>
+              <div class="kw-bar"><i style="width:62%"></i></div>
+            </div>
+            <div class="kw">
+              <div class="kw-h"><b>小户型收纳</b><span class="pill ok">待轮换</span></div>
+              <div class="kw-m"><span>平均停留 <b>10.1s</b></span><span>已看 <b>9 篇</b></span><span>视频占比 <b>70%</b></span></div>
+              <div class="kw-bar"><i style="width:80%"></i></div>
+            </div>
+            <div class="kw">
+              <div class="kw-h"><b>玄关柜</b><span class="pill off">低频</span></div>
+              <div class="kw-m"><span>平均停留 <b>6.2s</b></span><span>已看 <b>4 篇</b></span><span>视频占比 <b>33%</b></span></div>
+              <div class="kw-bar"><i style="width:34%;background:#B9C3BF"></i></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="ct" style="margin-bottom:8px">排除词</div>
+            <div class="chips"><span>避雷</span><span>踩坑</span><span>广告</span><span>测评</span><span class="add">＋ 添加</span></div>
+          </div>
+
+          <div class="fine">同一关键词 30 分钟内不重复搜索 · 搜索记录不清理、不做伪装</div>
+        </div>
+        <div class="hi"></div>
+      </div>
+    </figure>
+
+    <!-- ===== 第三行：观测与治理 ===== -->
+    <div class="sec" style="top:1924px;left:0">
+      <h2>三 · 观测与治理</h2>
+      <p>审计日志 → 告警 → 账号与设备 → 权限引导 → 合规与设置</p>
+    </div>
+
+    <!-- S11 审计日志 -->
+    <figure class="frame phone" data-id="S11" style="left:0;top:2160px;margin:0">
+      <figcaption class="cap"><span class="cap-i">11</span><span class="cap-t">审计日志</span><span class="cap-d">动作、异常、恢复、互动全部可回溯</span></figcaption>
+      <div class="screen">
+        <div class="st"><span>9:41</span><svg width="54" height="12" viewBox="0 0 54 12" fill="currentColor"><rect x="0" y="8" width="2.5" height="4" rx="1"/><rect x="4" y="6" width="2.5" height="6" rx="1"/><rect x="8" y="3.5" width="2.5" height="8.5" rx="1"/><rect x="12" y="1" width="2.5" height="11" rx="1"/><path d="M22 4.2a6 6 0 0 1 7.5 0l-1 1.2a4.4 4.4 0 0 0-5.5 0z"/><circle cx="25.7" cy="9" r="1.3"/><rect x="36" y="1" width="15" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="38" y="3" width="9" height="6" rx="1"/><rect x="52" y="4" width="2" height="4" rx="1"/></svg></div>
+        <div class="bd">
+          <div class="row topbar"><span class="h2">审计日志</span><span class="link">导出 CSV</span></div>
+          <div class="chips" style="margin-bottom:12px"><span class="on">全部</span><span>动作</span><span>异常</span><span>恢复</span><span>互动</span></div>
+
+          <div class="tl">
+            <div class="tli"><span class="t">14:32:07</span><div class="tx"><span class="tag a">滑动</span><p>搜索「家居收纳」· 视频 · 停留 8.6 秒</p></div></div>
+            <div class="tli"><span class="t">14:31:58</span><div class="tx"><span class="tag r">恢复</span><p>关闭弹窗「青少年模式提示」</p></div></div>
+            <div class="tli"><span class="t">14:31:40</span><div class="tx"><span class="tag a">图文</span><p>翻至第 3 张 · 每张 4.2 秒</p></div></div>
+            <div class="tli"><span class="t">14:31:12</span><div class="tx"><span class="tag a">启动</span><p>打开小红书 · 版本 8.61</p></div></div>
+            <div class="tli"><span class="t">14:30:55</span><div class="tx"><span class="tag a">任务</span><p>任务 #A-1222 开始 · 账号 @潮汐笔记</p></div></div>
+            <div class="tli"><span class="t">14:05:22</span><div class="tx"><span class="tag e">异常</span><p>ADB 连接中断，3 秒后重连成功</p></div></div>
+            <div class="tli"><span class="t">13:58:04</span><div class="tx"><span class="tag e">异常</span><p>识别超时（推荐页），重试 1/3 成功</p></div></div>
+            <div class="tli"><span class="t">13:57:51</span><div class="tx"><span class="tag a">滑动</span><p>上滑 0.58 屏 · 停留 6.9 秒</p></div></div>
+            <div class="tli"><span class="t">13:57:30</span><div class="tx"><span class="tag a">停留</span><p>8.1 秒 · 内容类型 视频</p></div></div>
+          </div>
+
+          <div class="fine" style="margin-top:4px">日志保留 30 天 · 已脱敏 · 仅本机存储</div>
+        </div>
+        <nav class="nav">
+          <a><span class="ic"><svg viewBox="0 0 24 24"><path d="M4 10.8 12 4l8 6.8V19a1.5 1.5 0 0 1-1.5 1.5h-4V15h-5v5.5h-4A1.5 1.5 0 0 1 4 19z"/></svg></span>首页</a>
+          <a class="on"><span class="ic"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h9"/></svg></span>日志</a>
+          <a><span class="ic"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg></span>告警</a>
+          <a><span class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg></span>我的</a>
+        </nav>
+        <div class="hi"></div>
+      </div>
+    </figure>
+
+    <div class="arrow" style="left:400px;top:2580px;width:132px"></div>
+
+    <!-- S12 告警中心 -->
+    <figure class="frame phone" data-id="S12" style="left:540px;top:2160px;margin:0">
+      <figcaption class="cap"><span class="cap-i">12</span><span class="cap-t">告警中心</span><span class="cap-d">版本更新、分布偏移、登录失效、设备异常</span></figcaption>
+      <div class="screen">
+        <div class="st"><span>9:41</span><svg width="54" height="12" viewBox="0 0 54 12" fill="currentColor"><rect x="0" y="8" width="2.5" height="4" rx="1"/><rect x="4" y="6" width="2.5" height="6" rx="1"/><rect x="8" y="3.5" width="2.5" height="8.5" rx="1"/><rect x="12" y="1" width="2.5" height="11" rx="1"/><path d="M22 4.2a6 6 0 0 1 7.5 0l-1 1.2a4.4 4.4 0 0 0-5.5 0z"/><circle cx="25.7" cy="9" r="1.3"/><rect x="36" y="1" width="15" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="38" y="3" width="9" height="6" rx="1"/><rect x="52" y="4" width="2" height="4" rx="1"/></svg></div>
+        <div class="bd">
+          <div class="row topbar"><span class="h2">告警</span><span class="pill red">1 条待处理</span></div>
+
+          <div class="card alert warn">
+            <div class="alert-h"><span class="pill red">高</span><b>小红书版本更新 8.61 → 8.62</b></div>
+            <p>检测到新版本，页面选择器可能失效。已暂停新建任务，现有任务继续运行。</p>
+            <div class="alert-a">
+              <button class="btn dark sm" style="flex:1">查看适配建议</button>
+              <button class="btn ghost sm" style="flex:1">忽略</button>
+            </div>
+          </div>
+
+          <div class="card alert">
+            <div class="alert-h"><span class="pill warn">中</span><b>停留时长分布偏移</b></div>
+            <p>今日平均停留 9.4 秒，较近 7 日均值高 42%。建议检查节奏配置是否被改动。</p>
+            <div class="alert-a">
+              <button class="btn ghost sm" style="flex:1">查看详情</button>
+            </div>
+          </div>
+
+          <div class="card alert">
+            <div class="alert-h"><span class="pill warn">中</span><b>登录态即将过期</b></div>
+            <p>账号 @潮汐笔记 上次登录 6 天前，可能需要重新验证。任务已暂停等待处理。</p>
+            <div class="alert-a">
+              <button class="btn ghost sm" style="flex:1">去登录</button>
+            </div>
+          </div>
+
+          <div class="card alert done">
+            <div class="alert-h"><span class="pill ok">已恢复</span><b>设备离线已恢复</b></div>
+            <p>14:05 断连 3 分钟，ADB 已自动重连，任务未中断。</p>
+          </div>
+
+          <div class="fine" style="margin-top:12px">告警仅本机推送 · 不对外发送</div>
+        </div>
+        <nav class="nav">
+          <a><span class="ic"><svg viewBox="0 0 24 24"><path d="M4 10.8 12 4l8 6.8V19a1.5 1.5 0 0 1-1.5 1.5h-4V15h-5v5.5h-4A1.5 1.5 0 0 1 4 19z"/></svg></span>首页</a>
+          <a><span class="ic"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h9"/></svg></span>日志</a>
+          <a class="on"><span class="ic"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg></span>告警</a>
+          <a><span class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg></span>我的</a>
+        </nav>
+        <div class="hi"></div>
+      </div>
+    </figure>
+
+    <div class="arrow" style="left:940px;top:2580px;width:132px"></div>
+
+    <!-- S13 账号与设备 -->
+    <figure class="frame phone" data-id="S13" style="left:1080px;top:2160px;margin:0">
+      <figcaption class="cap"><span class="cap-i">13</span><span class="cap-t">账号与设备</span><span class="cap-d">设备连接、授权范围、账号健康度</span></figcaption>
+      <div class="screen">
+        <div class="st"><span>9:41</span><svg width="54" height="12" viewBox="0 0 54 12" fill="currentColor"><rect x="0" y="8" width="2.5" height="4" rx="1"/><rect x="4" y="6" width="2.5" height="6" rx="1"/><rect x="8" y="3.5" width="2.5" height="8.5" rx="1"/><rect x="12" y="1" width="2.5" height="11" rx="1"/><path d="M22 4.2a6 6 0 0 1 7.5 0l-1 1.2a4.4 4.4 0 0 0-5.5 0z"/><circle cx="25.7" cy="9" r="1.3"/><rect x="36" y="1" width="15" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="38" y="3" width="9" height="6" rx="1"/><rect x="52" y="4" width="2" height="4" rx="1"/></svg></div>
+        <div class="bd">
+          <div class="row topbar"><span class="h2">账号与设备</span><span class="link">添加</span></div>
+
+          <div class="card">
+            <div class="dev">
+              <div class="dev-ic"><svg viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></svg></div>
+              <div style="flex:1">
+                <div class="row"><span class="dev-n">Xiaomi 14</span><span class="pill ok"><i class="dot"></i>ADB 在线</span></div>
+                <div class="dev-s">Android 15 · 小红书 8.61 · 1080×2400</div>
+              </div>
+            </div>
+            <div class="kv" style="margin-top:10px"><span>已连接</span><b>2 小时 14 分</b></div>
+            <div class="kv"><span>电量 / 温度</span><b>78% · 37℃</b></div>
+          </div>
+
+          <div class="card">
+            <div class="acc">
+              <div class="ava">潮</div>
+              <div style="flex:1">
+                <div class="row"><b style="font-size:14px">@潮汐笔记</b><span class="pill ok">健康</span></div>
+                <div class="muted" style="margin-top:2px">家居 · 垂直赛道</div>
+              </div>
+            </div>
+            <div class="kv" style="margin-top:10px"><span>授权范围</span><b>观看 · 搜索（不含互动）</b></div>
+            <div class="kv"><span>今日</span><b>2h14m / 4h</b></div>
+            <div class="kv"><span>登录态</span><b style="color:var(--amber)">6 天前 · 关注</b></div>
+          </div>
+
+          <div class="card acc off">
+            <div class="ava">好</div>
+            <div style="flex:1">
+              <div class="row"><b style="font-size:14px">@潮汐好物</b><span class="pill off">未启用</span></div>
+              <div class="muted" style="margin-top:2px">家居 · 垂直赛道</div>
+            </div>
+            <button class="btn ghost sm" style="width:auto;padding:0 12px">去备案</button>
+          </div>
+
+          <div class="fine" style="margin-top:14px">MVP 阶段仅支持单账号试点 · 多账号属二期范围</div>
+        </div>
+        <nav class="nav">
+          <a><span class="ic"><svg viewBox="0 0 24 24"><path d="M4 10.8 12 4l8 6.8V19a1.5 1.5 0 0 1-1.5 1.5h-4V15h-5v5.5h-4A1.5 1.5 0 0 1 4 19z"/></svg></span>首页</a>
+          <a><span class="ic"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h9"/></svg></span>日志</a>
+          <a><span class="ic"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg></span>告警</a>
+          <a class="on"><span class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg></span>我的</a>
+        </nav>
+        <div class="hi"></div>
+      </div>
+    </figure>
+
+    <div class="arrow" style="left:1480px;top:2580px;width:132px"></div>
+
+    <!-- S14 权限引导 -->
+    <figure class="frame phone" data-id="S14" style="left:1620px;top:2160px;margin:0">
+      <figcaption class="cap"><span class="cap-i">14</span><span class="cap-t">权限引导</span><span class="cap-d">缺什么、去哪开，一步一步来</span></figcaption>
+      <div class="screen">
+        <div class="st"><span>9:41</span><svg width="54" height="12" viewBox="0 0 54 12" fill="currentColor"><rect x="0" y="8" width="2.5" height="4" rx="1"/><rect x="4" y="6" width="2.5" height="6" rx="1"/><rect x="8" y="3.5" width="2.5" height="8.5" rx="1"/><rect x="12" y="1" width="2.5" height="11" rx="1"/><path d="M22 4.2a6 6 0 0 1 7.5 0l-1 1.2a4.4 4.4 0 0 0-5.5 0z"/><circle cx="25.7" cy="9" r="1.3"/><rect x="36" y="1" width="15" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="38" y="3" width="9" height="6" rx="1"/><rect x="52" y="4" width="2" height="4" rx="1"/></svg></div>
+        <div class="bd">
+          <div class="row topbar"><span class="back">‹</span><span class="h2">运行前检查</span><span class="pill warn">3 / 6</span></div>
+
+          <div class="card">
+            <div class="row"><span class="ct">还需开启 3 项</span><span class="muted">全部完成后才能启动</span></div>
+            <div class="prog"><i style="width:50%"></i></div>
+            <div style="margin-top:8px">
+              <div class="perm"><span class="perm-n">✓</span><div class="perm-t"><b>悬浮窗权限</b><small>用于悬浮球控制</small></div><span class="perm-a done">已开启</span></div>
+              <div class="perm"><span class="perm-n">✓</span><div class="perm-t"><b>通知权限</b><small>常驻通知栏显示运行状态</small></div><span class="perm-a done">已开启</span></div>
+              <div class="perm"><span class="perm-n">✓</span><div class="perm-t"><b>屏幕常亮</b><small>运行时禁止息屏</small></div><span class="perm-a done">已开启</span></div>
+              <div class="perm"><span class="perm-n todo">4</span><div class="perm-t"><b>无障碍服务</b><small>识别页面、模拟点击</small></div><span class="perm-a">去开启 ›</span></div>
+              <div class="perm"><span class="perm-n todo">5</span><div class="perm-t"><b>电池优化白名单</b><small>防止后台被系统杀掉</small></div><span class="perm-a">去开启 ›</span></div>
+              <div class="perm"><span class="perm-n todo">6</span><div class="perm-t"><b>自启动</b><small>被杀后能自动拉起</small></div><span class="perm-a">去开启 ›</span></div>
+            </div>
+          </div>
+
+          <div class="banner ok" style="margin-top:12px">
+            <div><b>为什么要这些权限？</b>无障碍用于识别页面和点击；电池与自启动用于保持运行。潮汐不会读取其他应用的数据。</div>
+          </div>
+
+          <button class="btn" style="margin-top:6px;background:#C9D0CD;color:#fff">全部开启后启动</button>
+        </div>
+        <div class="hi"></div>
+      </div>
+    </figure>
+
+    <div class="arrow" style="left:2020px;top:2580px;width:132px"></div>
+
+    <!-- S15 合规与设置 -->
+    <figure class="frame phone" data-id="S15" style="left:2160px;top:2160px;margin:0">
+      <figcaption class="cap"><span class="cap-i">15</span><span class="cap-t">合规与设置</span><span class="cap-d">授权档案、安全开关、数据策略、紧急停止</span></figcaption>
+      <div class="screen">
+        <div class="st"><span>9:41</span><svg width="54" height="12" viewBox="0 0 54 12" fill="currentColor"><rect x="0" y="8" width="2.5" height="4" rx="1"/><rect x="4" y="6" width="2.5" height="6" rx="1"/><rect x="8" y="3.5" width="2.5" height="8.5" rx="1"/><rect x="12" y="1" width="2.5" height="11" rx="1"/><path d="M22 4.2a6 6 0 0 1 7.5 0l-1 1.2a4.4 4.4 0 0 0-5.5 0z"/><circle cx="25.7" cy="9" r="1.3"/><rect x="36" y="1" width="15" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="38" y="3" width="9" height="6" rx="1"/><rect x="52" y="4" width="2" height="4" rx="1"/></svg></div>
+        <div class="bd">
+          <div class="row topbar"><span class="h2">合规与设置</span><span></span></div>
+
+          <div class="sl-label">授权</div>
+          <div class="card">
+            <div class="kv"><span>授权文件</span><b class="mono">AUTH-2026-1201.pdf ›</b></div>
+            <div class="kv"><span>授权范围</span><b>观看 · 搜索（不含互动）</b></div>
+            <div class="kv"><span>有效期</span><b>2027-05-31 · 剩 160 天</b></div>
+          </div>
+
+          <div class="sl-label">安全</div>
+          <div class="card">
+            <div class="row togrow" style="border-top:0"><span>超限自动停止</span><span class="tog"></span></div>
+            <div class="row togrow"><span>夜间静默 23:00–07:00</span><span class="tog"></span></div>
+            <div class="row togrow"><span>远程熔断</span><span class="tog"></span></div>
+            <div class="row togrow"><span>互动动作（需单独授权）</span><span class="tog lock"></span></div>
+          </div>
+
+          <div class="sl-label">数据</div>
+          <div class="card">
+            <div class="kv"><span>日志保留</span><b>30 天</b></div>
+            <div class="row togrow"><span>异常截图留证（脱敏）</span><span class="tog off"></span></div>
+            <div class="row togrow"><span>仅本机存储</span><span class="tog"></span></div>
+          </div>
+
+          <button class="btn danger-o" style="margin-top:14px">紧急停止所有任务</button>
+          <div class="fine">潮汐 0.2.0 · 仅本机运行</div>
+        </div>
+        <nav class="nav">
+          <a><span class="ic"><svg viewBox="0 0 24 24"><path d="M4 10.8 12 4l8 6.8V19a1.5 1.5 0 0 1-1.5 1.5h-4V15h-5v5.5h-4A1.5 1.5 0 0 1 4 19z"/></svg></span>首页</a>
+          <a><span class="ic"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h9"/></svg></span>日志</a>
+          <a><span class="ic"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg></span>告警</a>
+          <a class="on"><span class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg></span>我的</a>
+        </nav>
+        <div class="hi"></div>
+      </div>
+    </figure>
+
+    <!-- ===== 第四行：复盘与 Web ===== -->
+    <div class="sec" style="top:3004px;left:0">
+      <h2>四 · 复盘与扩展</h2>
+      <p>行为数据与效果说明 → Web 设备池（二期）</p>
+    </div>
+
+    <!-- S16 数据与效果 -->
+    <figure class="frame phone" data-id="S16" style="left:0;top:3240px;margin:0">
+      <figcaption class="cap"><span class="cap-i">16</span><span class="cap-t">数据与效果</span><span class="cap-d">只保证行为数据，不保证流量结果</span></figcaption>
+      <div class="screen">
+        <div class="st"><span>9:41</span><svg width="54" height="12" viewBox="0 0 54 12" fill="currentColor"><rect x="0" y="8" width="2.5" height="4" rx="1"/><rect x="4" y="6" width="2.5" height="6" rx="1"/><rect x="8" y="3.5" width="2.5" height="8.5" rx="1"/><rect x="12" y="1" width="2.5" height="11" rx="1"/><path d="M22 4.2a6 6 0 0 1 7.5 0l-1 1.2a4.4 4.4 0 0 0-5.5 0z"/><circle cx="25.7" cy="9" r="1.3"/><rect x="36" y="1" width="15" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="38" y="3" width="9" height="6" rx="1"/><rect x="52" y="4" width="2" height="4" rx="1"/></svg></div>
+        <div class="bd">
+          <div class="row topbar"><span class="back">‹</span><span class="h2">近 7 日</span><span class="link">导出报告</span></div>
+
+          <div class="grid2" style="margin-top:0">
+            <div class="card"><div class="stat-n">18.4<small>h</small></div><div class="stat-l">总观看时长</div></div>
+            <div class="card"><div class="stat-n">2,614</div><div class="stat-l">滑动次数</div></div>
+            <div class="card"><div class="stat-n">9.2<small>s</small></div><div class="stat-l">平均停留</div></div>
+            <div class="card"><div class="stat-n">31</div><div class="stat-l">异常自动恢复</div></div>
+          </div>
+
+          <div class="card" style="margin-top:11px">
+            <div class="row"><span class="ct">每日观看时长</span><span class="muted">小时</span></div>
+            <div class="trend">
+              <div><i style="height:46%"></i>16</div><div><i style="height:62%"></i>17</div><div><i style="height:40%"></i>18</div><div><i style="height:72%"></i>19</div><div><i style="height:58%"></i>20</div><div><i style="height:84%"></i>21</div><div><i class="hot" style="height:66%"></i>22</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row"><span class="ct">内容类型分布</span><span class="muted">7 日</span></div>
+            <div class="wrow" style="padding-top:12px"><span>视频</span><div class="wbar"><i style="width:61%;background:var(--crimson)"></i></div><b>61%</b></div>
+            <div class="wrow"><span>图文</span><div class="wbar"><i style="width:39%;background:var(--ink)"></i></div><b>39%</b></div>
+          </div>
+
+          <div class="banner warn" style="margin-top:11px">
+            <div><b>效果说明</b>这里只统计脚本产生的行为数据。账号曝光、互动率是否提升受内容与平台算法影响，无法直接归因，本工具不做承诺。</div>
+          </div>
+        </div>
+        <div class="hi"></div>
+      </div>
+    </figure>
+
+    <div class="arrow" style="left:400px;top:3660px;width:132px"></div>
+
+    <!-- W1 Web 设备池 -->
+    <figure class="frame web" data-id="W1" style="left:540px;top:3240px;margin:0">
+      <figcaption class="cap" style="width:1440px"><span class="cap-i">17</span><span class="cap-t">Web 设备池总览</span><span class="cap-d">KPI · 设备卡片 · 告警与实时事件 · 全局熔断（二期）</span></figcaption>
+      <div class="w">
+        <aside class="w-s">
+          <div class="w-logo"><svg viewBox="0 0 30 30"><circle cx="15" cy="15" r="15" fill="#D7263D"/><path d="M7 15.5c2.5-2.5 4.5-2.5 7 0s4.5 2.5 7 0" stroke="#fff" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>潮汐</div>
+          <div class="w-nav">
+            <a class="on">总览</a><a>设备池</a><a>任务编排</a><a>关键词库</a><a>审计日志</a><a>告警</a><a>合规中心</a>
+          </div>
+          <div class="w-auth"><div class="w-auth-t">授权有效</div><div class="w-auth-d">AUTH-2026-1201<br>观看 · 搜索 · 无互动<br>至 2027-05-31</div></div>
+        </aside>
+        <div class="w-m">
+          <div class="w-top">
+            <div><div class="w-h">设备池总览</div><div class="w-sub">4 台设备 · 2 个任务运行中</div></div>
+            <div class="w-actions">
+              <span class="pill ok"><i class="dot"></i>授权已备案</span>
+              <span class="pill run"><i class="dot"></i>运行正常</span>
+              <button class="w-stop">全局熔断</button>
+            </div>
+          </div>
+          <div class="w-body">
+            <div class="w-kpis">
+              <div class="w-kpi"><div class="w-kpi-l">在线设备</div><div class="w-kpi-v">3<small> / 4</small></div></div>
+              <div class="w-kpi"><div class="w-kpi-l">今日总观看</div><div class="w-kpi-v">6h42m</div></div>
+              <div class="w-kpi"><div class="w-kpi-l">活跃任务</div><div class="w-kpi-v">2</div></div>
+              <div class="w-kpi"><div class="w-kpi-l">待处理告警</div><div class="w-kpi-v warn">1</div></div>
+            </div>
+            <div class="w-cols">
+              <div>
+                <div class="w-sec">设备</div>
+                <div class="w-grid">
+                  <div class="w-dev">
+                    <div class="w-dev-h"><b>Xiaomi 14 · A 号机</b><span class="pill run"><i class="dot"></i>运行中</span></div>
+                    <div class="w-dev-a">@潮汐笔记 · 家居 · 搜索「家居收纳」</div>
+                    <div class="w-dev-bar"><i style="width:56%"></i></div>
+                    <div class="w-dev-f"><span>2h14m / 4h</span><span>滑动 312 · 停留 9.4s</span></div>
+                    <div class="w-dev-b"><span class="pri">暂停</span><span>详情</span></div>
+                  </div>
+                  <div class="w-dev">
+                    <div class="w-dev-h"><b>Pixel 8 · B 号机</b><span class="pill ok"><i class="dot"></i>空闲</span></div>
+                    <div class="w-dev-a">未绑定账号</div>
+                    <div class="w-dev-bar"><i style="width:0%"></i></div>
+                    <div class="w-dev-f"><span>0m / 4h</span><span>Android 15 · 8.61</span></div>
+                    <div class="w-dev-b"><span class="pri">分配任务</span><span>详情</span></div>
+                  </div>
+                  <div class="w-dev">
+                    <div class="w-dev-h"><b>Redmi K70 · C 号机</b><span class="pill run"><i class="dot"></i>运行中</span></div>
+                    <div class="w-dev-a">@潮汐好物 · 家居 · 话题页</div>
+                    <div class="w-dev-bar"><i style="width:38%"></i></div>
+                    <div class="w-dev-f"><span>1h31m / 4h</span><span>滑动 204 · 停留 8.8s</span></div>
+                    <div class="w-dev-b"><span class="pri">暂停</span><span>详情</span></div>
+                  </div>
+                  <div class="w-dev">
+                    <div class="w-dev-h"><b>OPPO Find X7 · D 号机</b><span class="pill off">离线</span></div>
+                    <div class="w-dev-a">@潮汐生活 · 家居</div>
+                    <div class="w-dev-bar"><i style="width:12%;background:#C7CECB"></i></div>
+                    <div class="w-dev-f"><span>28m / 4h</span><span>ADB 断连 14:05</span></div>
+                    <div class="w-dev-b"><span class="pri">重连</span><span>详情</span></div>
+                  </div>
+                </div>
+              </div>
+              <div>
+                <div class="w-sec">告警</div>
+                <div class="w-alert"><b>版本更新 8.61 → 8.62</b><span>选择器可能失效，新任务已暂停，等待适配确认。</span></div>
+                <div class="w-sec" style="margin-top:20px">实时事件</div>
+                <div class="w-ev"><i>14:32:07</i><span>A 号机 · 滑动 · 停留 8.6s</span></div>
+                <div class="w-ev"><i>14:31:58</i><span>A 号机 · 恢复 · 关闭弹窗</span></div>
+                <div class="w-ev"><i>14:31:40</i><span>C 号机 · 图文 · 翻至第 3 张</span></div>
+                <div class="w-ev"><i>14:31:12</i><span>A 号机 · 启动 · 版本 8.61</span></div>
+                <div class="w-ev"><i>14:30:55</i><span>C 号机 · 任务开始</span></div>
+                <div class="w-ev" style="border-bottom:0"><i>14:05:22</i><span>D 号机 · 异常 · ADB 断连</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </figure>
+
+  </div>
+</div>
+
+<!-- ===== 画布 Chrome ===== -->
+<header class="chrome top">
+  <div class="brand">
+    <svg viewBox="0 0 26 26"><circle cx="13" cy="13" r="13" fill="#D7263D"/><path d="M6 13.5c2.2-2.2 3.8-2.2 6 0s3.8 2.2 6 0" stroke="#fff" stroke-width="1.5" fill="none" stroke-linecap="round"/></svg>
+    <b>潮汐</b><span>UI 设计稿 v0.2 · 17 屏</span>
+  </div>
+  <nav class="chips-nav" id="nav">
+    <button data-id="L0">说明</button>
+    <button data-id="S1">01 授权</button>
+    <button data-id="S2">02 概览</button>
+    <button data-id="S3">03 赛道</button>
+    <button data-id="S4">04 节奏</button>
+    <button data-id="S5">05 互动</button>
+    <button data-id="S6">06 运行</button>
+    <button data-id="S7">07 悬浮窗</button>
+    <button data-id="S8">08 搜索</button>
+    <button data-id="S9">09 异常</button>
+    <button data-id="S10">10 词库</button>
+    <button data-id="S11">11 日志</button>
+    <button data-id="S12">12 告警</button>
+    <button data-id="S13">13 账号</button>
+    <button data-id="S14">14 权限</button>
+    <button data-id="S15">15 设置</button>
+    <button data-id="S16">16 数据</button>
+    <button data-id="W1">17 设备池</button>
+  </nav>
+</header>
+<div class="chrome hint">拖拽平移 · 滚轮缩放 · 点击顶部跳转</div>
+<div class="chrome zoombar">
+  <button id="zo" aria-label="缩小">−</button>
+  <span id="zoomLabel">100%</span>
+  <button id="zi" aria-label="放大">＋</button>
+  <button id="fit">适应画布</button>
+</div>
+
+<script>
+(function(){
+  const vp = document.getElementById('vp');
+  const world = document.getElementById('world');
+  const zoomLabel = document.getElementById('zoomLabel');
+  const navBtns = Array.from(document.querySelectorAll('#nav button'));
+  const frames = Array.from(document.querySelectorAll('[data-id]'));
+  const MIN = 0.1, MAX = 2.2, TOP = 56;
+  let s = 0.62, tx = 0, ty = 0;
+  let drag = null, pinch = null;
+  const pts = new Map();
+  const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+
+  function apply(anim){
+    world.classList.toggle('anim', !!anim);
+    world.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`;
+    vp.style.backgroundSize = `${26*s}px ${26*s}px`;
+    vp.style.backgroundPosition = `${tx}px ${ty}px`;
+    zoomLabel.textContent = Math.round(s*100) + '%';
+  }
+
+  function setActive(id){
+    navBtns.forEach(b => b.classList.toggle('on', b.dataset.id === id));
+  }
+
+  function frameById(id){ return frames.find(f => f.dataset.id === id); }
+
+  function focusBounds(x1,y1,x2,y2,anim){
+    const vw = innerWidth, vh = innerHeight, pad = 36;
+    s = clamp(Math.min((vw - pad*2) / (x2-x1), (vh - TOP - pad*2) / (y2-y1)), MIN, MAX);
+    tx = (vw - (x2-x1)*s) / 2 - x1*s;
+    ty = TOP + (vh - TOP - (y2-y1)*s) / 2 - y1*s;
+    apply(anim);
+  }
+
+  function focusFrame(id){
+    const el = frameById(id); if(!el) return;
+    const x = el.offsetLeft, y = el.offsetTop, w = el.offsetWidth, h = el.offsetHeight;
+    const vw = innerWidth, vh = innerHeight, pad = 36;
+    s = clamp(Math.min((vw - pad*2) / w, (vh - TOP - pad*2) / h), MIN, 0.95);
+    tx = vw/2 - (x + w/2) * s;
+    ty = TOP + (vh - TOP)/2 - (y + h/2) * s;
+    apply(true);
+    setActive(id);
+  }
+
+  function fitAll(){
+    let x1=1e9,y1=1e9,x2=-1e9,y2=-1e9;
+    frames.forEach(el => {
+      x1 = Math.min(x1, el.offsetLeft); y1 = Math.min(y1, el.offsetTop);
+      x2 = Math.max(x2, el.offsetLeft + el.offsetWidth); y2 = Math.max(y2, el.offsetTop + el.offsetHeight);
+    });
+    focusBounds(x1, y1 - 90, x2, y2, true);
+    setActive(null);
+  }
+
+  function zoomAt(cx, cy, f, anim){
+    const ns = clamp(s * f, MIN, MAX);
+    tx = cx - (cx - tx) * (ns / s);
+    ty = cy - (cy - ty) * (ns / s);
+    s = ns;
+    apply(anim);
+  }
+
+  function updateActive(){
+    const cx = innerWidth/2, cy = TOP + (innerHeight - TOP)/2;
+    let best = null, bd = 1e9;
+    frames.forEach(el => {
+      const x = tx + (el.offsetLeft + el.offsetWidth/2) * s;
+      const y = ty + (el.offsetTop + el.offsetHeight/2) * s;
+      const d = Math.hypot(x - cx, y - cy);
+      if (d < bd) { bd = d; best = el; }
+    });
+    setActive(best && bd < Math.min(innerWidth, innerHeight) * 0.5 ? best.dataset.id : null);
+  }
+
+  /* ---- pointer: pan & pinch ---- */
+  vp.addEventListener('pointerdown', e => {
+    if (e.target.closest('.chrome')) return;
+    vp.setPointerCapture(e.pointerId);
+    pts.set(e.pointerId, {x:e.clientX, y:e.clientY});
+    if (pts.size === 1) {
+      drag = {x:e.clientX, y:e.clientY, tx, ty};
+      vp.classList.add('dragging');
+    } else if (pts.size === 2) {
+      const [a,b] = [...pts.values()];
+      pinch = {d:Math.hypot(a.x-b.x, a.y-b.y) || 1, mx:(a.x+b.x)/2, my:(a.y+b.y)/2, s, tx, ty};
+      drag = null;
+    }
+  });
+
+  vp.addEventListener('pointermove', e => {
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, {x:e.clientX, y:e.clientY});
+    if (pinch && pts.size === 2) {
+      const [a,b] = [...pts.values()];
+      const d = Math.hypot(a.x-b.x, a.y-b.y);
+      const mx = (a.x+b.x)/2, my = (a.y+b.y)/2;
+      const ns = clamp(pinch.s * d / pinch.d, MIN, MAX);
+      const wx = (pinch.mx - pinch.tx) / pinch.s, wy = (pinch.my - pinch.ty) / pinch.s;
+      s = ns; tx = mx - wx*ns; ty = my - wy*ns;
+      apply(false);
+    } else if (drag) {
+      tx = drag.tx + (e.clientX - drag.x);
+      ty = drag.ty + (e.clientY - drag.y);
+      apply(false);
+    }
+  });
+
+  function endPointer(e){
+    pts.delete(e.pointerId);
+    if (pts.size < 2) pinch = null;
+    if (pts.size === 0) { drag = null; vp.classList.remove('dragging'); updateActive(); }
+  }
+  vp.addEventListener('pointerup', endPointer);
+  vp.addEventListener('pointercancel', endPointer);
+
+  vp.addEventListener('wheel', e => {
+    e.preventDefault();
+    zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0012), false);
+  }, {passive:false});
+
+  /* ---- nav & zoom buttons ---- */
+  navBtns.forEach(b => b.addEventListener('click', () => {
+    const id = b.dataset.id;
+    if (id === 'L0') { focusFrame('L0'); setActive('L0'); }
+    else focusFrame(id);
+  }));
+  document.getElementById('zi').addEventListener('click', () => zoomAt(innerWidth/2, innerHeight/2, 1.25, true));
+  document.getElementById('zo').addEventListener('click', () => zoomAt(innerWidth/2, innerHeight/2, 0.8, true));
+  document.getElementById('fit').addEventListener('click', fitAll);
+
+  window.addEventListener('keydown', e => {
+    if (e.key === '+' || e.key === '=') zoomAt(innerWidth/2, innerHeight/2, 1.2, true);
+    else if (e.key === '-') zoomAt(innerWidth/2, innerHeight/2, 0.83, true);
+    else if (e.key === '0') fitAll();
+  });
+
+  /* ---- initial view: 说明 + 授权 + 概览 ---- */
+  function home(){
+    const pad = 36;
+    if (innerWidth >= 1200) { focusBounds(-680, -420, 930, 860, false); return; }
+    s = clamp((innerWidth - pad*2) / 390, MIN, 0.95);
+    const el = frameById('S1');
+    tx = (innerWidth - el.offsetWidth*s) / 2 - el.offsetLeft*s;
+    ty = TOP + 60 - el.offsetTop*s;
+    apply(false);
+  }
+  let touched = false;
+  ['pointerdown','wheel'].forEach(ev => vp.addEventListener(ev, () => { touched = true; }, {passive:true}));
+  navBtns.forEach(b => b.addEventListener('click', () => { touched = true; }));
+  home();
+  window.addEventListener('resize', () => { if (!touched) home(); });
+})();
+</script>
+</body>
+</html>
