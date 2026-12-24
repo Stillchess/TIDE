@@ -294,7 +294,7 @@ class TideAccessibilityService : AccessibilityService() {
 
         // 4. Detect Note Detail Page (has bottom comment bar "说点什么..." or "共 X 条评论")
         val isNoteDetail = labels.any {
-            it.contains("说点什么") || Regex("^共\s*[\d.]+[万wW]?\s*条评论$").matches(it)
+            it.contains("说点什么") || Regex("""^共\s*[\d.]+[万wW]?\s*条评论$""").matches(it)
         }
         val hasSeekBar = nodes.any { it.node.className?.toString()?.contains("SeekBar") == true }
 
@@ -349,7 +349,7 @@ class TideAccessibilityService : AccessibilityService() {
 
     private fun handleVideoDetail(labels: List<String>) {
         // Parse total video duration if visible (e.g., "00:12 / 01:45")
-        val combinedRegex = Regex("(\d{1,2}:\d{2})\s*/\s*(\d{1,2}:\d{2})")
+        val combinedRegex = Regex("""(\d{1,2}:\d{2})\s*/\s*(\d{1,2}:\d{2})""")
         var totalSec: Int? = null
         for (txt in labels) {
             val m = combinedRegex.find(txt)
@@ -363,7 +363,11 @@ class TideAccessibilityService : AccessibilityService() {
                 min(totalSec, TideConfig.VIDEO_FULL_WATCH_MAX_SEC).coerceAtLeast(4)
             TideConfig.VIDEO_WATCH_POLICY == "percent" && totalSec != null ->
                 min((totalSec * TideConfig.VIDEO_WATCH_PERCENT / 100.0).roundToInt(), TideConfig.VIDEO_FULL_WATCH_MAX_SEC).coerceAtLeast(4)
-            else -> Random.nextLong(TideConfig.MIN_DWELL_MS, TideConfig.MAX_DWELL_MS + 1L).toInt() / 1000
+            else -> {
+                val minMs = TideConfig.MIN_DWELL_MS.coerceAtLeast(1000L)
+                val maxMs = max(minMs + 1000L, TideConfig.MAX_DWELL_MS + 1L)
+                (Random.nextLong(minMs, maxMs) / 1000L).toInt()
+            }
         }
         notesToday += 1
         updateStatus("观看视频 · 停留 ${watchSec}s")
@@ -389,7 +393,11 @@ class TideAccessibilityService : AccessibilityService() {
                     val target = max(1, (total * TideConfig.IMAGE_READ_PERCENT / 100.0).roundToInt())
                     max(0, min(total, target) - cur)
                 }
-                else -> min(max(0, total - cur), Random.nextInt(TideConfig.IMAGE_FLIP_MIN, TideConfig.IMAGE_FLIP_MAX + 1))
+                else -> {
+                    val minFlips = TideConfig.IMAGE_FLIP_MIN.coerceAtLeast(0)
+                    val maxFlipsExclusive = max(minFlips + 1, TideConfig.IMAGE_FLIP_MAX + 1)
+                    min(max(0, total - cur), Random.nextInt(minFlips, maxFlipsExclusive))
+                }
             }
             notePhase = if (remainingFlips > 0) NotePhase.FLIPPING_IMAGES else NotePhase.READING_BODY
             updateStatus("图文第 $cur/${max(total, 1)} 页")
@@ -425,7 +433,7 @@ class TideAccessibilityService : AccessibilityService() {
             it.text.isNotEmpty() && it.bounds.top >= (h * 0.14f).toInt() && it.bounds.bottom <= (h * 0.88f).toInt()
         }.take(10).joinToString("|") { it.text.take(18) }
 
-        val commentHeader = nodes.firstOrNull { Regex("^共\s*[\d.]+[万wW]?\s*条评论$").matches(it.text) }
+        val commentHeader = nodes.firstOrNull { Regex("""^共\s*[\d.]+[万wW]?\s*条评论$""").matches(it.text) }
         val commentCount = parseCommentCount(labels)
         val hasReachedEnd = labels.any { it.contains("到底了") || it.contains("没有更多评论") }
         val hasReplyRows = labels.any { it.contains("回复") || it == "首评" || it.contains("展开") }
@@ -508,8 +516,8 @@ class TideAccessibilityService : AccessibilityService() {
     }
 
     private fun parseImageProgress(labels: List<String>): Pair<Int, Int>? {
-        val slash = Regex("^(\d{1,2})\s*/\s*(\d{1,2})$")
-        val cn = Regex("第\s*(\d{1,2})\s*[张页].*?共\s*(\d{1,2})\s*[张页]")
+        val slash = Regex("""^(\d{1,2})\s*/\s*(\d{1,2})$""")
+        val cn = Regex("""第\s*(\d{1,2})\s*[张页].*?共\s*(\d{1,2})\s*[张页]""")
         for (l in labels) {
             val m1 = slash.find(l)
             if (m1 != null) {
@@ -530,7 +538,7 @@ class TideAccessibilityService : AccessibilityService() {
     private fun parseCommentCount(labels: List<String>): Int? {
         for (l in labels) {
             if (l.contains("暂无评论") || l.contains("抢首评")) return 0
-            val m = Regex("共\s*(\d+(?:\.\d+)?)\s*([万wW])?\s*条评论").find(l)
+            val m = Regex("""共\s*(\d+(?:\.\d+)?)\s*([万wW])?\s*条评论""").find(l)
             if (m != null) {
                 val n = m.groupValues[1].toDoubleOrNull() ?: continue
                 val mult = if (m.groupValues[2].isNotEmpty()) 10000 else 1

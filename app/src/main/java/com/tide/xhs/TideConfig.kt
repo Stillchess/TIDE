@@ -3,12 +3,12 @@ package com.tide.xhs
 import android.content.Context
 
 object TideConfig {
-    const val BUILD_TAG = "v1.5.0-072529"
-    const val APP_NAME = "TideRead"
+    const val BUILD_TAG = "v1.5.0-306660"
+    const val APP_NAME = "潮汐小红书巡航"
     const val AUTH_CODE = "AUTH-2026-1201"
     const val NICHE = "宠物"
-    val DEFAULT_KEYWORDS = listOf("宠物用品与好物", "新手养猫", "新手养狗", "猫咪用品", "狗狗用品", "猫粮推荐", "狗粮推荐", "猫砂推荐", "宠物驱虫", "猫咪乱尿", "狗狗定点大小便", "猫咪掉毛", "宠物除臭", "宠物零食", "猫罐头", "宠物玩具", "猫咪呕吐", "狗狗拉稀", "养猫避坑", "养狗避坑", "宠物医院避坑")
-    val EXCLUDE_WORDS = listOf("避雷", "踩坑", "广告", "推广")
+    val DEFAULT_KEYWORDS: List<String> = listOf("宠物用品与好物", "新手养猫", "新手养狗", "猫咪用品", "狗狗用品", "猫粮推荐", "狗粮推荐", "猫砂推荐", "宠物驱虫", "猫咪乱尿", "狗狗定点大小便", "猫咪掉毛", "宠物除臭", "宠物零食", "猫罐头", "宠物玩具", "猫咪呕吐", "狗狗拉稀", "养猫避坑", "养狗避坑", "宠物医院避坑")
+    val EXCLUDE_WORDS: List<String> = listOf("避雷", "踩坑", "广告", "推广")
     const val VIDEO_RATIO = 60
     const val VIDEO_WATCH_POLICY = "full"
     const val VIDEO_WATCH_PERCENT = 80
