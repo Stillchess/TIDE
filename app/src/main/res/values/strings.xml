@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TideRead</string>
+    <string name="accessibility_service_label">TideRead · 无障碍服务</string>
+    <string name="accessibility_service_desc">独立免电脑运行小红书垂直赛道巡航：自动排除AI回答、图文长文案与评论区智能识别、防滑入作者主页重定向与人工临时接管。</string>
+</resources>
