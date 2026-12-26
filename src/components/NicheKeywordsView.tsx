@@ -837,6 +837,19 @@ export function NicheKeywordsView({
                   onChange={(v) => onChangeConfig({ deduplicateNotes: v })}
                 />
               </div>
+              <div className="py-2.5 flex items-center justify-between gap-3 text-[13px]">
+                <div>
+                  <span className="text-[#17232E]">严格仅看命中赛道词的笔记</span>
+                  <p className="text-[11px] text-[#8B99A2] mt-0.5">
+                    开启后，瀑布流中未命中词库关键词的泛娱乐/无关笔记会直接跳过
+                  </p>
+                </div>
+                <TideSwitch
+                  checked={Boolean(config.strictKeywordMatch)}
+                  label="严格仅看命中赛道关键词的笔记"
+                  onChange={(v) => onChangeConfig({ strictKeywordMatch: v })}
+                />
+              </div>
             </div>
           </section>
         </div>

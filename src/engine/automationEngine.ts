@@ -28,11 +28,11 @@ export function validateTideConfig(config: TideConfig): ConfigValidationResult {
   if (config.swipeIntervalMinSec > config.swipeIntervalMaxSec) {
     errors.swipeInterval = '最短滑动间隔不能大于最长滑动间隔';
   }
-  if (config.dailyMaxHours < 0.5 || config.dailyMaxHours > 8) {
-    errors.dailyMaxHours = '单日观看上限需在 0.5 至 8 小时之间';
+  if (config.dailyMaxHours !== 0 && (config.dailyMaxHours < 0.5 || config.dailyMaxHours > 24)) {
+    errors.dailyMaxHours = '单日观看上限需设为 0（不限时长）或 0.5 至 24 小时之间';
   }
-  if (config.dailyMaxSwipes < 20 || config.dailyMaxSwipes > 1000) {
-    errors.dailyMaxSwipes = '单日滑动上限需在 20 至 1000 次之间';
+  if (config.dailyMaxSwipes !== 0 && (config.dailyMaxSwipes < 20 || config.dailyMaxSwipes > 5000)) {
+    errors.dailyMaxSwipes = '单日滑动上限需设为 0（不限）或 20 至 5000 次之间';
   }
 
   return {
@@ -79,11 +79,15 @@ export function formatTimeStamp(date: Date = new Date()): string {
 export function computeQuotaStats(watchedMin: number, dailyMaxHours: number): {
   usedPercent: number;
   remainingMin: number;
+  isUnlimited: boolean;
 } {
+  if (!Number.isFinite(dailyMaxHours) || dailyMaxHours <= 0) {
+    return { usedPercent: 0, remainingMin: 0, isUnlimited: true };
+  }
   const capMin = Math.max(1, dailyMaxHours * 60);
   const usedPercent = Math.min(100, Math.round((watchedMin / capMin) * 100));
   const remainingMin = Math.max(0, Math.round(capMin - watchedMin));
-  return { usedPercent, remainingMin };
+  return { usedPercent, remainingMin, isUnlimited: false };
 }
 
 export function simulateTideCycle(

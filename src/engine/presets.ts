@@ -15,10 +15,10 @@ export const DEFAULT_AUTH_SCOPES: AuthScopes = {
   watch: true,
   search: true,
   interact: false,
-  authCode: 'AUTH-2026-1201',
-  organization: '潮汐新媒体工作室',
-  validRange: '2026-12-01 — 2027-05-31',
-  remainingDays: 160,
+  authCode: 'LOCAL-SELF',
+  organization: '个人自用（非商用）',
+  validRange: '不限时长 · 长期可用',
+  remainingDays: 0,
 };
 
 export const NICHE_OPTIONS = [
@@ -50,7 +50,7 @@ export const PACE_PRESETS: {
     maxDwellSec: 22,
     swipeIntervalMinSec: 2.5,
     swipeIntervalMaxSec: 5.5,
-    dailyMaxHours: 2.5,
+    dailyMaxHours: 0,
     dailyMaxSwipes: 220,
   },
   {
@@ -62,7 +62,7 @@ export const PACE_PRESETS: {
     maxDwellSec: 15,
     swipeIntervalMinSec: 1.5,
     swipeIntervalMaxSec: 4.0,
-    dailyMaxHours: 4,
+    dailyMaxHours: 0,
     dailyMaxSwipes: 400,
   },
   {
@@ -74,7 +74,7 @@ export const PACE_PRESETS: {
     maxDwellSec: 10,
     swipeIntervalMinSec: 1.0,
     swipeIntervalMaxSec: 2.5,
-    dailyMaxHours: 5,
+    dailyMaxHours: 0,
     dailyMaxSwipes: 550,
   },
 ];
@@ -102,6 +102,7 @@ export const DEFAULT_TIDE_CONFIG: TideConfig = {
   videoRatio: 60,
   skipLiveAndAds: true,
   deduplicateNotes: true,
+  strictKeywordMatch: false,
 
   swipeDurationMs: 480,
   humanBezierJitter: true,
@@ -121,15 +122,15 @@ export const DEFAULT_TIDE_CONFIG: TideConfig = {
   commentScrollCount: 3,
   commentScrollDwellSec: 3.5,
   pauseOnAutoPlay: true,
-  dailyMaxHours: 4,
-  hourlyMaxMinutes: 40,
+  dailyMaxHours: 0,
+  hourlyMaxMinutes: 60,
   dailyMaxSwipes: 400,
   restEveryMinutes: 50,
   restDurationMinutes: 10,
-  nightQuietEnabled: true,
+  nightQuietEnabled: false,
   nightQuietWindow: '23:00 – 07:00',
 
-  stopOnCapReached: true,
+  stopOnCapReached: false,
   remoteCircuitBreaker: true,
   undoMisclick: true,
   userTakeoverMode: 'pause_until_resume',

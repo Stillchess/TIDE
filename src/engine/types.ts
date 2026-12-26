@@ -1,6 +1,7 @@
 export type TideNavTab =
   | 'overview'
   | 'simulator'
+  | 'strategy'
   | 'niche'
   | 'pace'
   | 'interact'
@@ -85,6 +86,7 @@ export interface TideConfig {
   videoRatio: number; // 0-100; imageRatio = 100 - videoRatio
   skipLiveAndAds: boolean;
   deduplicateNotes: boolean;
+  strictKeywordMatch?: boolean;
 
   // Pace & Caps (S4)
   swipeDurationMs: number; // 200-1200ms

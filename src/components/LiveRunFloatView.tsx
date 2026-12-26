@@ -55,9 +55,10 @@ export function LiveRunFloatView({
 }: LiveRunFloatViewProps) {
   const [floatExpanded, setFloatExpanded] = useState(true);
 
-  const { usedPercent } = computeQuotaStats(watchedMin, config.dailyMaxHours);
+  const { usedPercent, isUnlimited } = computeQuotaStats(watchedMin, config.dailyMaxHours);
   const circumference = 540.4;
-  const strokeOffset = Math.round(circumference * (1 - usedPercent / 100) * 10) / 10;
+  const ringRatio = isUnlimited ? (watchedMin > 0 ? 1 : 0) : usedPercent / 100;
+  const strokeOffset = Math.round(circumference * (1 - ringRatio) * 10) / 10;
   const watchedLabel = formatHoursMins(watchedMin).label;
 
   return (
@@ -140,7 +141,7 @@ export function LiveRunFloatView({
                   cy="100"
                   r="86"
                   fill="none"
-                  stroke="#D7263D"
+                  stroke={isUnlimited ? '#2EC4A8' : '#D7263D'}
                   strokeWidth="9"
                   strokeLinecap="round"
                   strokeDasharray={circumference}
@@ -150,10 +151,12 @@ export function LiveRunFloatView({
                 />
               </svg>
               <div className="absolute inset-0 flex flex-col items-center justify-center">
-                <strong className="font-serif text-[32px] font-bold tabular-nums">
-                  {usedPercent}%
+                <strong className="font-serif text-[30px] font-bold tabular-nums">
+                  {isUnlimited ? watchedLabel : `${usedPercent}%`}
                 </strong>
-                <span className="text-[11px] text-white/55">今日额度已用</span>
+                <span className="text-[11px] text-white/55">
+                  {isUnlimited ? '今日累计 · 不限时长' : '今日额度已用'}
+                </span>
               </div>
             </div>
 
@@ -269,7 +272,9 @@ export function LiveRunFloatView({
                   </span>
                 </span>
                 <span className="text-[11px] text-white/55 font-mono tabular-nums">
-                  今日 {watchedLabel} / {config.dailyMaxHours}h
+                  {isUnlimited
+                    ? `今日 ${watchedLabel} · 不限时长`
+                    : `今日 ${watchedLabel} / ${config.dailyMaxHours}h`}
                 </span>
               </div>
 
@@ -282,8 +287,10 @@ export function LiveRunFloatView({
 
               <div className="h-1.5 w-full rounded-full bg-white/15 overflow-hidden">
                 <div
-                  className="h-full rounded-full bg-[#D7263D] transition-all"
-                  style={{ width: `${usedPercent}%` }}
+                  className={`h-full rounded-full transition-all ${
+                    isUnlimited ? 'bg-[#2EC4A8]' : 'bg-[#D7263D]'
+                  }`}
+                  style={{ width: `${isUnlimited ? (watchedMin > 0 ? 100 : 0) : usedPercent}%` }}
                 />
               </div>
 

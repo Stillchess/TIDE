@@ -86,13 +86,13 @@ export function DevicesComplianceView({
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-3">
         <div>
           <h1 className="font-serif text-2xl font-bold tracking-[0.03em] text-[#17232E]">
-            真实设备池、合规档案与近 7 日复盘
+            真实设备池、自用设置与近 7 日复盘
           </h1>
           <p className="mt-1 text-xs text-[#8B99A2]">
             {devices.length > 0
               ? `已检测 ${devices.length} 台真实 USB/ADB 设备 · ${activeCount} 个任务运行中`
               : '当前未接入真实 ADB 设备（已清除全部模拟设备）'}{' '}
-            · 授权号 {authScopes.authCode}
+            · 个人自用模式（不限时长）
           </p>
         </div>
 
@@ -102,7 +102,7 @@ export function DevicesComplianceView({
           className="inline-flex bg-[#E8ECE8] rounded-[12px] p-1 self-start md:self-auto"
         >
           {[
-            { id: 'pool' as const, label: '设备与合规' },
+            { id: 'pool' as const, label: '设备与设置' },
             { id: 'report' as const, label: '近 7 日复盘' },
             { id: 'script' as const, label: '脚本代码导出' },
           ].map((t) => (
@@ -147,10 +147,9 @@ export function DevicesComplianceView({
               </div>
             </div>
             <div className="bg-white border border-[#E3E7E3] rounded-[16px] px-4 py-4">
-              <div className="text-xs text-[#8B99A2]">本机授权剩余天数</div>
-              <div className="mt-1 font-serif text-[30px] font-bold leading-tight tabular-nums text-[#1E7A6B]">
-                {authScopes.remainingDays}
-                <span className="text-sm font-normal text-[#8B99A2] ml-1">天</span>
+              <div className="text-xs text-[#8B99A2]">单日时长限制</div>
+              <div className="mt-1 font-serif text-[28px] font-bold leading-tight tabular-nums text-[#1E7A6B]">
+                {config.dailyMaxHours <= 0 ? '不限时长' : `${config.dailyMaxHours} 小时`}
               </div>
             </div>
           </div>
@@ -179,7 +178,12 @@ export function DevicesComplianceView({
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   {devices.map((dev) => {
-                    const pct = Math.min(100, Math.round((dev.watchedMin / Math.max(1, dev.dailyCapMin)) * 100));
+                    const isUnlimitedCap = dev.dailyCapMin <= 0;
+                    const pct = isUnlimitedCap
+                      ? dev.watchedMin > 0
+                        ? 100
+                        : 0
+                      : Math.min(100, Math.round((dev.watchedMin / Math.max(1, dev.dailyCapMin)) * 100));
                     const tone =
                       dev.status === 'running'
                         ? 'teal'
@@ -187,7 +191,7 @@ export function DevicesComplianceView({
                           ? 'teal'
                           : 'muted';
                     const statusLabel =
-                      dev.status === 'running' ? '真机运行中' : dev.status === 'idle' ? '已连接待机' : '未授权/离线';
+                      dev.status === 'running' ? '真机运行中' : dev.status === 'idle' ? '已连接待机' : '未连接/离线';
 
                     return (
                       <article
@@ -216,14 +220,21 @@ export function DevicesComplianceView({
                               className="h-full rounded-full transition-all"
                               style={{
                                 width: `${pct}%`,
-                                backgroundColor: dev.status === 'offline' ? '#C7CECB' : '#D7263D',
+                                backgroundColor:
+                                  dev.status === 'offline'
+                                    ? '#C7CECB'
+                                    : isUnlimitedCap
+                                      ? '#1E7A6B'
+                                      : '#D7263D',
                               }}
                             />
                           </div>
 
                           <div className="mt-2 flex items-center justify-between font-mono text-[11px] tabular-nums text-[#8B99A2]">
                             <span>
-                              {formatHoursMins(dev.watchedMin).label} / {Math.round(dev.dailyCapMin / 60)}h
+                              {isUnlimitedCap
+                                ? `${formatHoursMins(dev.watchedMin).label} · 不限时长`
+                                : `${formatHoursMins(dev.watchedMin).label} / ${Math.round(dev.dailyCapMin / 60)}h`}
                             </span>
                             <span>
                               {dev.swipes > 0 ? `实滑 ${dev.swipes} · 停留 ${dev.avgDwellSec}s` : dev.osInfo}
@@ -244,7 +255,7 @@ export function DevicesComplianceView({
                             onClick={onOpenAuthModal}
                             className="h-8 px-3 rounded-[9px] border border-[#E3E7E3] text-xs font-medium text-[#4B5B67] hover:bg-[#F4F5F2] transition-colors whitespace-nowrap"
                           >
-                            授权详情
+                            运行说明
                           </button>
                         </div>
                       </article>
@@ -261,30 +272,30 @@ export function DevicesComplianceView({
             >
               <div>
                 <div className="text-[11px] font-bold tracking-[0.1em] text-[#8B99A2] mb-2">
-                  授权档案
+                  运行模式
                 </div>
                 <div className="divide-y divide-[#EEF1EE] text-[13px]">
                   <div className="py-2 flex items-center justify-between gap-2">
-                    <span className="text-[#8B99A2]">授权文件</span>
+                    <span className="text-[#8B99A2]">使用性质</span>
                     <button
                       type="button"
                       onClick={onOpenAuthModal}
-                      className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-[#D7263D] hover:underline"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#1E7A6B] hover:underline"
                     >
                       <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{authScopes.authCode}.pdf ›</span>
+                      <span>个人自用（非商用）›</span>
                     </button>
                   </div>
                   <div className="py-2 flex items-center justify-between gap-2">
-                    <span className="text-[#8B99A2]">授权范围</span>
+                    <span className="text-[#8B99A2]">功能范围</span>
                     <strong className="font-semibold text-[#17232E]">
                       观看 · 搜索（{authScopes.interact ? '含互动' : '不含互动'}）
                     </strong>
                   </div>
                   <div className="py-2 flex items-center justify-between gap-2">
-                    <span className="text-[#8B99A2]">有效期</span>
-                    <strong className="font-semibold text-[#17232E] tabular-nums">
-                      2027-05-31 · 剩 {authScopes.remainingDays} 天
+                    <span className="text-[#8B99A2]">浏览时长</span>
+                    <strong className="font-semibold text-[#1E7A6B]">
+                      {config.dailyMaxHours <= 0 ? '不限时长 · 长期可用' : `自定义上限 ${config.dailyMaxHours} 小时`}
                     </strong>
                   </div>
                 </div>

@@ -93,7 +93,11 @@ test('generated local bridge scripts are syntactically valid, serve built-in loc
   assert.ok(nodeScript.includes('humanTouchDetected'));
   assert.ok(nodeScript.includes('/api/clear-takeover'));
   assert.ok(nodeScript.includes('/api/install-apk'));
-  assert.ok(nodeScript.includes("bridgeVersion: '1.4.0'"));
+  assert.ok(nodeScript.includes('/api/device-state'));
+  assert.ok(nodeScript.includes('getHardwareScreenState'));
+  assert.ok(nodeScript.includes('input_method'));
+  assert.ok(nodeScript.includes('imeVisible'));
+  assert.ok(nodeScript.includes("bridgeVersion: '1.4.2'"));
 
   // Verify the generated ESM script parses cleanly with Node.js
   const tmpFile = path.join(os.tmpdir(), `tide-bridge-check-${Date.now()}.mjs`);
@@ -109,4 +113,7 @@ test('generated local bridge scripts are syntactically valid, serve built-in loc
   assert.ok(pyScript.includes('com.xingin.xhs'));
   assert.ok(pyScript.includes('uiautomator2'));
   assert.ok(pyScript.includes('compressed=False'));
+  assert.ok(pyScript.includes('/api/device-state'));
+  assert.ok(pyScript.includes('input_method'));
+  assert.ok(pyScript.includes('imeVisible'));
 });

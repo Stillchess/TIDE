@@ -26,9 +26,12 @@ import {
 import { AdbDeviceInfo } from './engine/realDeviceBridge';
 import { DetectedNoteCard } from './engine/realDeviceWorkflow';
 import {
+  RealTelemetryEvent,
   RealTelemetryState,
   createEmptyTelemetry,
+  getKeywordHitStats,
   getLast7DaysReport,
+  getPrecisionSummary,
   getTodaySummary,
   recordRealAction,
 } from './engine/realTelemetry';
@@ -42,8 +45,10 @@ import { AuditLogView } from './components/AuditLogView';
 import { AlertsPermissionsView } from './components/AlertsPermissionsView';
 import { DevicesComplianceView } from './components/DevicesComplianceView';
 import { PhoneSimulatorView } from './components/PhoneSimulatorView';
+import { FmeaGuardrailsPanel } from './components/FmeaGuardrailsPanel';
 import { AuthDossierModal } from './components/AuthDossierModal';
 import { SemanticStatus } from './components/TidePrimitives';
+import { RealDeviceQaRecord, RealDeviceQaStatus } from './engine/fmeaGuardrails';
 
 const STORAGE_CONFIG_KEY = 'tide_xhs_config_v3';
 const STORAGE_AUTH_KEY = 'tide_xhs_auth_v3';
@@ -51,17 +56,21 @@ const STORAGE_PERMS_KEY = 'tide_xhs_perms_v3';
 const STORAGE_TELEMETRY_KEY = 'tide_real_telemetry_v1';
 const STORAGE_LOGS_KEY = 'tide_real_logs_v1';
 const STORAGE_ALERTS_KEY = 'tide_real_alerts_v1';
+const STORAGE_QA_KEY = 'tide_real_device_qa_v1';
+
+const STORAGE_UNLIMITED_MIGRATED_KEY = 'tide_selfuse_unlimited_migrated_v1';
 
 const TAB_TITLES: Record<TideNavTab, string> = {
-  overview: '今日概览',
-  simulator: '真机测试 · 真实小红书',
-  niche: '赛道与词库',
-  pace: '节奏与上限',
-  interact: '互动授权',
-  live: '运行与悬浮窗',
-  logs: '审计日志',
-  alerts: '告警与权限',
-  devices: '设备与合规',
+  overview: '浏览复盘与笔记清单',
+  simulator: '真机实控 · 真实小红书',
+  strategy: '策略配置',
+  niche: '策略配置 · 赛道与词库',
+  pace: '策略配置 · 节奏与上限',
+  interact: '策略配置 · 互动控制',
+  live: '真机实控 · 沉浸运行态',
+  logs: '日志与告警',
+  alerts: '日志与告警 · 告警与权限',
+  devices: '设备与导出',
 };
 
 function loadStored<T>(key: string, fallback: T): T {
@@ -76,17 +85,79 @@ function loadStored<T>(key: string, fallback: T): T {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<TideNavTab>('simulator');
+  const [simulatorSubTab, setSimulatorSubTab] = useState<'console' | 'live' | 'qa'>('console');
+  const [strategySubTab, setStrategySubTab] = useState<'niche' | 'pace' | 'interact'>('niche');
+  const [logsSubTab, setLogsSubTab] = useState<'logs' | 'alerts'>('logs');
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
-  const [config, setConfig] = useState<TideConfig>(() => ({
-    ...DEFAULT_TIDE_CONFIG,
-    ...loadStored<Partial<TideConfig>>(STORAGE_CONFIG_KEY, {}),
-  }));
-  const [authScopes, setAuthScopes] = useState<AuthScopes>(() => ({
-    ...DEFAULT_AUTH_SCOPES,
-    ...loadStored<Partial<AuthScopes>>(STORAGE_AUTH_KEY, {}),
-  }));
+  const navigateTo = useCallback((tab: TideNavTab) => {
+    if (tab === 'live') {
+      setActiveTab('simulator');
+      setSimulatorSubTab('live');
+      return;
+    }
+    if (tab === 'simulator') {
+      setActiveTab('simulator');
+      setSimulatorSubTab('console');
+      return;
+    }
+    if (tab === 'niche' || tab === 'pace' || tab === 'interact') {
+      setActiveTab('strategy');
+      setStrategySubTab(tab);
+      return;
+    }
+    if (tab === 'alerts') {
+      setActiveTab('logs');
+      setLogsSubTab('alerts');
+      return;
+    }
+    if (tab === 'logs') {
+      setActiveTab('logs');
+      setLogsSubTab('logs');
+      return;
+    }
+    setActiveTab(tab);
+  }, []);
+
+  const [config, setConfig] = useState<TideConfig>(() => {
+    const stored = loadStored<Partial<TideConfig>>(STORAGE_CONFIG_KEY, {});
+    const merged: TideConfig = {
+      ...DEFAULT_TIDE_CONFIG,
+      ...stored,
+    };
+    try {
+      if (!localStorage.getItem(STORAGE_UNLIMITED_MIGRATED_KEY)) {
+        // One-time migration: clear legacy default 4h cap to unlimited (0) while preserving user niche/keywords/pace
+        if (stored.dailyMaxHours === 4 || stored.dailyMaxHours === 2.5 || stored.dailyMaxHours === 5) {
+          merged.dailyMaxHours = 0;
+          merged.stopOnCapReached = false;
+        }
+        localStorage.setItem(STORAGE_UNLIMITED_MIGRATED_KEY, '1');
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return merged;
+  });
+  const [authScopes, setAuthScopes] = useState<AuthScopes>(() => {
+    const stored = loadStored<Partial<AuthScopes>>(STORAGE_AUTH_KEY, {});
+    const merged: AuthScopes = {
+      ...DEFAULT_AUTH_SCOPES,
+      ...stored,
+    };
+    if (
+      merged.authCode === 'AUTH-2026-1201' ||
+      merged.organization === '潮汐新媒体工作室' ||
+      merged.validRange === '2026-12-01 — 2027-05-31'
+    ) {
+      merged.authCode = DEFAULT_AUTH_SCOPES.authCode;
+      merged.organization = DEFAULT_AUTH_SCOPES.organization;
+      merged.validRange = DEFAULT_AUTH_SCOPES.validRange;
+      merged.remainingDays = 0;
+    }
+    return merged;
+  });
   const [permissions, setPermissions] = useState<PermissionItem[]>(() =>
     loadStored<PermissionItem[]>(STORAGE_PERMS_KEY, INITIAL_PERMISSIONS)
   );
@@ -100,6 +171,9 @@ export default function App() {
   );
   const [alerts, setAlerts] = useState<AlertItem[]>(() =>
     loadStored<AlertItem[]>(STORAGE_ALERTS_KEY, [])
+  );
+  const [qaRecords, setQaRecords] = useState<Record<string, RealDeviceQaRecord>>(() =>
+    loadStored<Record<string, RealDeviceQaRecord>>(STORAGE_QA_KEY, {})
   );
 
   // Live synced real-phone state from RealDeviceAdbPanel (stays mounted across tabs!)
@@ -166,6 +240,32 @@ export default function App() {
     }
   }, [alerts]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_QA_KEY, JSON.stringify(qaRecords));
+    } catch {
+      // ignore
+    }
+  }, [qaRecords]);
+
+  const handleUpdateQaRecord = useCallback(
+    (id: string, status: RealDeviceQaStatus, note?: string) => {
+      setQaRecords((prev) => ({
+        ...prev,
+        [id]: {
+          status,
+          note: note ?? prev[id]?.note ?? '',
+          updatedAt: new Date().toLocaleString('zh-CN', { hour12: false }),
+        },
+      }));
+    },
+    []
+  );
+
+  const handleResetQaRecords = useCallback(() => {
+    setQaRecords({});
+  }, []);
+
   // Increment real session timer ONLY while real on-device runner is actively running
   useEffect(() => {
     if (!runnerActive) return;
@@ -177,6 +277,15 @@ export default function App() {
 
   const validation = useMemo(() => validateTideConfig(config), [config]);
   const todaySummary = useMemo(() => getTodaySummary(telemetry), [telemetry]);
+  const precisionSummary = useMemo(() => getPrecisionSummary(telemetry), [telemetry]);
+  const keywordStats = useMemo(
+    () =>
+      getKeywordHitStats(
+        telemetry,
+        config.keywords.map((k) => k.word)
+      ),
+    [telemetry, config.keywords]
+  );
   const sevenDayReport = useMemo(() => getLast7DaysReport(telemetry), [telemetry]);
 
   const taskStatus: TaskStatus = runnerActive ? 'running' : 'idle';
@@ -186,7 +295,7 @@ export default function App() {
 
   // Map real connected ADB devices into DeviceUnit[] for DevicesComplianceView
   const realDeviceUnits: DeviceUnit[] = useMemo(() => {
-    const capMin = Math.max(30, Math.round(config.dailyMaxHours * 60));
+    const capMin = config.dailyMaxHours > 0 ? Math.max(30, Math.round(config.dailyMaxHours * 60)) : 0;
     return realAdbDevices.map((dev) => {
       const isSelected = selectedAdbDevice?.serial === dev.serial;
       const isOnline = dev.state === 'device';
@@ -238,13 +347,7 @@ export default function App() {
   );
 
   const handleRecordRealEvent = useCallback(
-    (event: {
-      kind: 'video' | 'image_note' | 'swipe' | 'photo_flip' | 'recovery';
-      dwellSec?: number;
-      photosFlipped?: number;
-      noteTitle?: string;
-      matchedKeyword?: string | null;
-    }) => {
+    (event: RealTelemetryEvent) => {
       setTelemetry((prev) =>
         recordRealAction(prev, {
           ...event,
@@ -349,9 +452,9 @@ export default function App() {
           follow: { ...prev.interactions.follow, enabled: false },
         },
       }));
-      pushLog('任务', 'system', '已收回互动动作授权，所有高风险互动开关已重新锁定');
+      pushLog('任务', 'system', '已重新锁定互动动作开关（仅观看与搜索）');
     } else {
-      pushLog('任务', 'system', `已通过补充授权备案 (${authScopes.authCode}) 解锁互动动作配置`);
+      pushLog('任务', 'system', '已解锁本机互动动作开关配置（个人自用）');
     }
   };
 
@@ -380,15 +483,36 @@ export default function App() {
     );
   };
 
+  const handleClearNotes = useCallback(() => {
+    setTelemetry((prev) => ({ ...prev, recentNotes: [] }));
+  }, []);
+
   const pendingAlerts = alerts.filter((a) => a.severity !== 'resolved' && !a.dismissed);
   const ungrantedPermCount = permissions.filter((p) => !p.granted).length;
+
+  const breadcrumbLabel =
+    activeTab === 'simulator'
+      ? simulatorSubTab === 'live'
+        ? '真机实控 / 沉浸运行态'
+        : '真机实控'
+      : activeTab === 'strategy'
+        ? strategySubTab === 'niche'
+          ? '策略配置 / 赛道与词库'
+          : strategySubTab === 'pace'
+            ? '策略配置 / 节奏与上限'
+            : '策略配置 / 互动控制'
+        : activeTab === 'logs'
+          ? logsSubTab === 'alerts'
+            ? '日志与告警 / 告警与权限'
+            : '日志与告警 / 审计日志'
+          : TAB_TITLES[activeTab];
 
   return (
     <div className="min-h-screen flex bg-[#F4F5F2] text-[#17232E]">
       {/* Left Deep-Ink Sidebar + Mobile Drawer & Bottom Bar */}
       <Sidebar
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={navigateTo}
         authScopes={authScopes}
         connectedDeviceLabel={connectedDeviceLabel}
         pendingAlertCount={pendingAlerts.length}
@@ -420,7 +544,7 @@ export default function App() {
                 /
               </span>
               <span className="font-semibold text-[#4B5B67] truncate">
-                {TAB_TITLES[activeTab]}
+                {breadcrumbLabel}
               </span>
             </nav>
           </div>
@@ -452,7 +576,7 @@ export default function App() {
             ) : (
               <button
                 type="button"
-                onClick={() => setActiveTab('simulator')}
+                onClick={() => navigateTo('simulator')}
                 className="h-9 px-4 rounded-[11px] bg-[#17232E] text-white text-xs sm:text-[13px] font-semibold tracking-[0.04em] hover:bg-[#243442] transition-colors whitespace-nowrap shrink-0"
               >
                 {connectedDeviceLabel ? '进入真机实控' : '连接真实手机'}
@@ -463,8 +587,66 @@ export default function App() {
 
         {/* Main Viewport */}
         <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-6">
+          {/* Sub-tab switch inside 真机实控 (Console vs Live Floating Mode) */}
+          {activeTab === 'simulator' && (
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <div
+                role="tablist"
+                aria-label="真机实控视图切换"
+                className="inline-flex items-center p-1 rounded-[12px] bg-[#E8ECE8]"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={simulatorSubTab === 'console'}
+                  onClick={() => setSimulatorSubTab('console')}
+                  className={`px-3.5 py-1.5 rounded-[9px] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    simulatorSubTab === 'console'
+                      ? 'bg-white text-[#17232E] shadow-xs'
+                      : 'text-[#4B5B67] hover:text-[#17232E]'
+                  }`}
+                >
+                  实时实控台
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={simulatorSubTab === 'live'}
+                  onClick={() => setSimulatorSubTab('live')}
+                  className={`px-3.5 py-1.5 rounded-[9px] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    simulatorSubTab === 'live'
+                      ? 'bg-white text-[#17232E] shadow-xs'
+                      : 'text-[#4B5B67] hover:text-[#17232E]'
+                  }`}
+                >
+                  沉浸运行态与悬浮窗
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={simulatorSubTab === 'qa'}
+                  onClick={() => setSimulatorSubTab('qa')}
+                  className={`px-3.5 py-1.5 rounded-[9px] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    simulatorSubTab === 'qa'
+                      ? 'bg-white text-[#17232E] shadow-xs'
+                      : 'text-[#4B5B67] hover:text-[#17232E]'
+                  }`}
+                >
+                  防呆矩阵与真机测试
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigateTo('overview')}
+                className="text-xs font-semibold text-[#1E7A6B] hover:underline whitespace-nowrap shrink-0"
+              >
+                查看已看笔记清单 ({telemetry.recentNotes.length}) ›
+              </button>
+            </div>
+          )}
+
           {/* Keep RealDeviceAdbPanel mounted persistently so switching tabs NEVER drops live ADB connection or running automation loop */}
-          <div className={activeTab === 'simulator' ? '' : 'hidden'}>
+          <div className={activeTab === 'simulator' && simulatorSubTab === 'console' ? '' : 'hidden'}>
             <PhoneSimulatorView
               config={config}
               authScopes={authScopes}
@@ -480,6 +662,41 @@ export default function App() {
               onRaiseRealAlert={handleRaiseRealAlert}
             />
           </div>
+
+          {activeTab === 'simulator' && simulatorSubTab === 'live' && (
+            <LiveRunFloatView
+              config={config}
+              taskStatus={taskStatus}
+              connectedDeviceLabel={connectedDeviceLabel}
+              screenBlobUrl={screenBlobUrl}
+              phaseLabel={phaseLabel}
+              activeNoteTitle={activeNoteTitle}
+              sessionElapsedSec={sessionElapsedSec}
+              watchedMin={todaySummary.watchedMin}
+              videosWatched={todaySummary.videosWatched}
+              imageNotesRead={todaySummary.imageNotesRead}
+              currentDwellSec={dwellCountdown}
+              recentLogs={logs}
+              exceptionPolicies={DEFAULT_EXCEPTION_POLICIES}
+              recoveriesToday={todaySummary.recoveriesToday}
+              onEmergencyStop={handleEmergencyStop}
+              onChangeConfig={handleChangeConfig}
+              onNavigate={navigateTo}
+            />
+          )}
+
+          {activeTab === 'simulator' && simulatorSubTab === 'qa' && (
+            <FmeaGuardrailsPanel
+              deviceLabel={connectedDeviceLabel}
+              bridgeVersion={bridgeVersion}
+              precisionSummary={precisionSummary}
+              videosWatched={todaySummary.videosWatched}
+              imageNotesRead={todaySummary.imageNotesRead}
+              qaRecords={qaRecords}
+              onUpdateQaRecord={handleUpdateQaRecord}
+              onResetQaRecords={handleResetQaRecords}
+            />
+          )}
 
           {activeTab === 'overview' && (
             <OverviewView
@@ -502,73 +719,131 @@ export default function App() {
                     : '未连接真机'
               }
               recentLogs={logs}
+              recentNotes={telemetry.recentNotes}
+              precisionSummary={precisionSummary}
+              keywordStats={keywordStats}
               topAlert={pendingAlerts[0] ?? null}
               onStopSession={handleEmergencyStop}
-              onNavigate={setActiveTab}
+              onClearNotes={handleClearNotes}
+              onNavigate={navigateTo}
             />
           )}
 
-          {activeTab === 'niche' && (
-            <NicheKeywordsView
-              config={config}
-              realNotes={telemetry.recentNotes}
-              detectedCards={detectedCards}
-              onChangeConfig={handleChangeConfig}
-              onNavigate={setActiveTab}
-            />
-          )}
+          {activeTab === 'strategy' && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div
+                  role="tablist"
+                  aria-label="策略配置分项"
+                  className="inline-flex items-center p-1 rounded-[12px] bg-[#E8ECE8]"
+                >
+                  {(
+                    [
+                      { id: 'niche', label: '赛道与词库' },
+                      { id: 'pace', label: '节奏与上限' },
+                      {
+                        id: 'interact',
+                        label: authScopes.interact ? '互动控制（已解锁）' : '互动控制（锁定）',
+                      },
+                    ] as const
+                  ).map((sub) => {
+                    const active = strategySubTab === sub.id;
+                    return (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setStrategySubTab(sub.id)}
+                        className={`px-3.5 py-1.5 rounded-[9px] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                          active
+                            ? 'bg-white text-[#17232E] shadow-xs'
+                            : 'text-[#4B5B67] hover:text-[#17232E]'
+                        }`}
+                      >
+                        {sub.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-          {activeTab === 'pace' && (
-            <PaceCapsView
-              config={config}
-              validation={validation}
-              onChangeConfig={handleChangeConfig}
-            />
-          )}
+              {strategySubTab === 'niche' && (
+                <NicheKeywordsView
+                  config={config}
+                  realNotes={telemetry.recentNotes}
+                  detectedCards={detectedCards}
+                  onChangeConfig={handleChangeConfig}
+                  onNavigate={navigateTo}
+                />
+              )}
 
-          {activeTab === 'interact' && (
-            <InteractionAuthView
-              config={config}
-              authScopes={authScopes}
-              onChangeInteractions={handleChangeInteractions}
-              onToggleInteractAuthorization={handleToggleInteractAuth}
-            />
-          )}
+              {strategySubTab === 'pace' && (
+                <PaceCapsView
+                  config={config}
+                  validation={validation}
+                  onChangeConfig={handleChangeConfig}
+                />
+              )}
 
-          {activeTab === 'live' && (
-            <LiveRunFloatView
-              config={config}
-              taskStatus={taskStatus}
-              connectedDeviceLabel={connectedDeviceLabel}
-              screenBlobUrl={screenBlobUrl}
-              phaseLabel={phaseLabel}
-              activeNoteTitle={activeNoteTitle}
-              sessionElapsedSec={sessionElapsedSec}
-              watchedMin={todaySummary.watchedMin}
-              videosWatched={todaySummary.videosWatched}
-              imageNotesRead={todaySummary.imageNotesRead}
-              currentDwellSec={dwellCountdown}
-              recentLogs={logs}
-              exceptionPolicies={DEFAULT_EXCEPTION_POLICIES}
-              recoveriesToday={todaySummary.recoveriesToday}
-              onEmergencyStop={handleEmergencyStop}
-              onChangeConfig={handleChangeConfig}
-              onNavigate={setActiveTab}
-            />
+              {strategySubTab === 'interact' && (
+                <InteractionAuthView
+                  config={config}
+                  authScopes={authScopes}
+                  onChangeInteractions={handleChangeInteractions}
+                  onToggleInteractAuthorization={handleToggleInteractAuth}
+                />
+              )}
+            </div>
           )}
 
           {activeTab === 'logs' && (
-            <AuditLogView logs={logs} onClearLogs={() => setLogs([])} />
-          )}
+            <div className="space-y-5">
+              <div
+                role="tablist"
+                aria-label="日志与告警视图切换"
+                className="inline-flex items-center p-1 rounded-[12px] bg-[#E8ECE8]"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={logsSubTab === 'logs'}
+                  onClick={() => setLogsSubTab('logs')}
+                  className={`px-3.5 py-1.5 rounded-[9px] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    logsSubTab === 'logs'
+                      ? 'bg-white text-[#17232E] shadow-xs'
+                      : 'text-[#4B5B67] hover:text-[#17232E]'
+                  }`}
+                >
+                  审计日志 ({logs.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={logsSubTab === 'alerts'}
+                  onClick={() => setLogsSubTab('alerts')}
+                  className={`px-3.5 py-1.5 rounded-[9px] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    logsSubTab === 'alerts'
+                      ? 'bg-white text-[#17232E] shadow-xs'
+                      : 'text-[#4B5B67] hover:text-[#17232E]'
+                  }`}
+                >
+                  告警与权限检查{pendingAlerts.length > 0 ? ` (${pendingAlerts.length})` : ''}
+                </button>
+              </div>
 
-          {activeTab === 'alerts' && (
-            <AlertsPermissionsView
-              alerts={alerts}
-              permissions={permissions}
-              onHandleAlert={handleAlertAction}
-              onTogglePermission={handleTogglePermission}
-              onNavigate={setActiveTab}
-            />
+              {logsSubTab === 'logs' ? (
+                <AuditLogView logs={logs} onClearLogs={() => setLogs([])} />
+              ) : (
+                <AlertsPermissionsView
+                  alerts={alerts}
+                  permissions={permissions}
+                  onHandleAlert={handleAlertAction}
+                  onTogglePermission={handleTogglePermission}
+                  onNavigate={navigateTo}
+                />
+              )}
+            </div>
           )}
 
           {activeTab === 'devices' && (
@@ -580,18 +855,18 @@ export default function App() {
               onChangeConfig={handleChangeConfig}
               onOpenAuthModal={() => setAuthModalOpen(true)}
               onEmergencyStopAll={handleEmergencyStop}
-              onNavigate={setActiveTab}
+              onNavigate={navigateTo}
             />
           )}
         </main>
       </div>
 
-      {/* Authorization Dossier Modal */}
+      {/* Personal Self-Use Info Modal */}
       <AuthDossierModal
         open={authModalOpen}
         authScopes={authScopes}
         onClose={() => setAuthModalOpen(false)}
-        onGoToInteractAuth={() => setActiveTab('interact')}
+        onGoToInteractAuth={() => navigateTo('interact')}
       />
     </div>
   );

@@ -36,7 +36,7 @@ export function AuthDossierModal({
     >
       <button
         type="button"
-        aria-label="关闭授权档案弹窗"
+        aria-label="关闭自用模式说明弹窗"
         onClick={onClose}
         className="fixed inset-0 bg-[#17232E]/50 backdrop-blur-[2px]"
       />
@@ -52,7 +52,7 @@ export function AuthDossierModal({
                 潮汐
               </h2>
               <p className="mt-1.5 text-xs text-[#4B5B67]">
-                小红书观看自动化 · 合规授权档案
+                小红书观看自动化 · 个人自用控制台
               </p>
             </div>
           </div>
@@ -66,35 +66,31 @@ export function AuthDossierModal({
           </button>
         </div>
 
-        {/* Auth Status Card (exact S1 Card 1) */}
+        {/* Self-Use Mode Card */}
         <div className="bg-white border border-[#E3E7E3] rounded-[16px] p-4 divide-y divide-[#EEF1EE] text-[13px]">
           <div className="pb-2.5 flex items-center justify-between">
-            <span className="font-bold text-[#17232E]">授权状态</span>
+            <span className="font-bold text-[#17232E]">运行模式</span>
             <SemanticStatus tone="teal" showLiveDot>
-              已备案
+              个人自用
             </SemanticStatus>
           </div>
           <div className="py-2.5 flex justify-between">
-            <span className="text-[#8B99A2]">授权方</span>
-            <strong className="font-semibold text-[#17232E]">{authScopes.organization}</strong>
+            <span className="text-[#8B99A2]">使用性质</span>
+            <strong className="font-semibold text-[#17232E]">个人自用（非商用）</strong>
           </div>
           <div className="py-2.5 flex justify-between">
-            <span className="text-[#8B99A2]">有效期</span>
-            <strong className="font-semibold text-[#17232E] tabular-nums">
-              {authScopes.validRange}
-            </strong>
+            <span className="text-[#8B99A2]">浏览时长</span>
+            <strong className="font-semibold text-[#1E7A6B]">不限时长 · 长期可用</strong>
           </div>
           <div className="pt-2.5 flex justify-between">
-            <span className="text-[#8B99A2]">备案编号</span>
-            <strong className="font-mono text-xs font-semibold text-[#17232E]">
-              {authScopes.authCode}
-            </strong>
+            <span className="text-[#8B99A2]">数据存储</span>
+            <strong className="font-semibold text-[#17232E]">仅本机本地保存</strong>
           </div>
         </div>
 
-        {/* 3-Tier Scope Card (exact S1 Card 2) */}
+        {/* 3-Tier Feature Scope Card */}
         <div className="bg-white border border-[#E3E7E3] rounded-[16px] p-4 space-y-1">
-          <div className="text-[13px] font-bold text-[#17232E] pb-1">授权范围</div>
+          <div className="text-[13px] font-bold text-[#17232E] pb-1">当前可用能力</div>
           <div className="py-2.5 flex items-center gap-3 text-[13px]">
             <span className="h-5 w-5 rounded-[6px] bg-[#E2F1ED] text-[#1E7A6B] flex items-center justify-center shrink-0">
               <Check className="h-3.5 w-3.5" />
@@ -103,7 +99,7 @@ export function AuthDossierModal({
               <div className="font-medium text-[#17232E]">观看与滑动</div>
               <div className="text-[11px] text-[#8B99A2]">推荐页、视频与图文详情</div>
             </div>
-            <strong className="text-xs text-[#1E7A6B] shrink-0">已授权</strong>
+            <strong className="text-xs text-[#1E7A6B] shrink-0">已开启</strong>
           </div>
 
           <div className="py-2.5 border-t border-[#EEF1EE] flex items-center gap-3 text-[13px]">
@@ -112,9 +108,9 @@ export function AuthDossierModal({
             </span>
             <div className="flex-1 min-w-0">
               <div className="font-medium text-[#17232E]">搜索与话题浏览</div>
-              <div className="text-[11px] text-[#8B99A2]">关键词搜索、话题页、同行主页</div>
+              <div className="text-[11px] text-[#8B99A2]">关键词搜索、垂直赛道轮换</div>
             </div>
-            <strong className="text-xs text-[#1E7A6B] shrink-0">已授权</strong>
+            <strong className="text-xs text-[#1E7A6B] shrink-0">已开启</strong>
           </div>
 
           <div className="py-2.5 border-t border-[#EEF1EE] flex items-center gap-3 text-[13px]">
@@ -141,25 +137,25 @@ export function AuthDossierModal({
                 authScopes.interact ? 'text-[#1E7A6B]' : 'text-[#D7263D]'
               }`}
             >
-              {authScopes.interact ? '已授权 ›' : '需单独授权 ›'}
+              {authScopes.interact ? '已解锁 ›' : '默认锁定 ›'}
             </button>
           </div>
         </div>
 
-        {/* Compliance Checklist (exact S1 Card 3) */}
+        {/* Self-Use Notes Card */}
         <div className="bg-white border border-[#E3E7E3] rounded-[16px] p-4 space-y-2 text-xs text-[#17232E]">
-          <div className="text-[13px] font-bold">合规使用确认</div>
+          <div className="text-[13px] font-bold">自用说明</div>
           <div className="flex items-start gap-2.5">
             <span className="h-4 w-4 rounded-[5px] bg-[#1E7A6B] text-white inline-flex items-center justify-center shrink-0 mt-0.5">
               <Check className="h-3 w-3" />
             </span>
-            <span>仅使用自有备案账号，不用于他人账号或批量群控</span>
+            <span>当前为个人自用版本，无商用授权、有效期或账号备案限制</span>
           </div>
           <div className="flex items-start gap-2.5">
             <span className="h-4 w-4 rounded-[5px] bg-[#1E7A6B] text-white inline-flex items-center justify-center shrink-0 mt-0.5">
               <Check className="h-3 w-3" />
             </span>
-            <span>单日观看与滑动受上限约束，超限自动安全熔断</span>
+            <span>浏览时长默认不限，如有需要可在「节奏与上限」里随时自定义时长或滑动上限</span>
           </div>
         </div>
 

@@ -11,6 +11,7 @@ import {
   Home,
   Image as ImageIcon,
   Info,
+  Lock,
   MessageSquare,
   OctagonAlert,
   Pause,
@@ -48,18 +49,31 @@ import {
   DetectedNoteCard,
   RealDeviceWorkflowMode,
   ScreenInspectionResult,
+  WatchdogEvent,
   buildCommentScrollCommand,
   buildHorizontalFlipCommand,
   chooseNextFeedCard,
+  clampTapCoordinates,
   computeAdaptiveCommentLimit,
   computeCommentScrollPlan,
   computePlannedImageFlips,
   computePlannedWatchSeconds,
+  detectFeedStuck,
+  evaluateActionWatchdog,
+  evaluateFeedCards,
   formatSecondsToClock,
+  isSafeTapTarget,
   isWithinQuietHours,
   parseAndroidUiXml,
   pickActiveKeyword,
+  pickRecoverySearchKeyword,
+  resolveAuthorProfileRecoveryAction,
+  resolveFeedSearchAnchor,
+  shouldAllowHorizontalFlip,
+  shouldAutoResumeFromLockStandby,
+  shouldResetTakeoverCountdown,
 } from '../engine/realDeviceWorkflow';
+import { RealTelemetryEvent } from '../engine/realTelemetry';
 import { generateAutoXScript } from '../engine/scriptGenerator';
 import { formatNicheDisplay, formatTimeStamp } from '../engine/automationEngine';
 import { SemanticStatus, TideSwitch } from './TidePrimitives';
@@ -72,13 +86,7 @@ interface RealDeviceAdbPanelProps {
   emergencyStopNonce?: number;
   onChangeConfig: (patch: Partial<TideConfig>) => void;
   onPushAuditLog: (tag: AuditTagType, category: AuditLogCategory, message: string) => void;
-  onRecordRealEvent: (event: {
-    kind: 'video' | 'image_note' | 'swipe' | 'photo_flip' | 'recovery';
-    dwellSec?: number;
-    photosFlipped?: number;
-    noteTitle?: string;
-    matchedKeyword?: string | null;
-  }) => void;
+  onRecordRealEvent: (event: RealTelemetryEvent) => void;
   onSyncRealDevices?: (devices: AdbDeviceInfo[], selected: AdbDeviceInfo | null, bridgeVersion: string) => void;
   onUpdateScreenSnapshot?: (blobUrl: string | null) => void;
   onUpdateRunnerState?: (active: boolean, phase: string, dwellSec: number, activeNoteTitle?: string) => void;
@@ -150,6 +158,10 @@ export function RealDeviceAdbPanel({
     startedAt: number;
     autoResumeRemainSec: number | null;
   } | null>(null);
+  const [lockedStandbyInfo, setLockedStandbyInfo] = useState<{
+    reason: string;
+    pausedAt: number;
+  } | null>(null);
 
   const [metrics, setMetrics] = useState<RealTaskMetrics>({
     videosWatched: 0,
@@ -164,6 +176,7 @@ export function RealDeviceAdbPanel({
   const [showCodePreview, setShowCodePreview] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [quickSearchDraft, setQuickSearchDraft] = useState('');
+  const [activeSearchKeyword, setActiveSearchKeyword] = useState<string>('');
 
   const [bridgeLogs, setBridgeLogs] = useState<RealBridgeLog[]>([
     {
@@ -194,12 +207,31 @@ export function RealDeviceAdbPanel({
   const currentImageTotalPagesRef = useRef<number | undefined>(undefined);
   const searchTabSwitchedRef = useRef<boolean>(false);
   const unknownRecoveryCountRef = useRef<number>(0);
+  const authorProfileRecoveryCountRef = useRef<number>(0);
+  const justExitedAuthorProfileRef = useRef<boolean>(false);
+  const watchdogHistoryRef = useRef<WatchdogEvent[]>([]);
+  const inspectFailCountRef = useRef<number>(0);
+  const networkRetryCountRef = useRef<number>(0);
+  const activeSearchKeywordRef = useRef<string>('');
+  const lockedStandbyRef = useRef<boolean>(false);
+  const deviceStateSupportedRef = useRef<boolean>(true);
+  const tabBarScrolledForVideoRef = useRef<boolean>(false);
+
+  const setAnchoredKeyword = useCallback((kw: string) => {
+    const cleaned = kw.trim();
+    activeSearchKeywordRef.current = cleaned;
+    setActiveSearchKeyword(cleaned);
+  }, []);
 
   useEffect(() => {
     searchTabSwitchedRef.current = false;
+    tabBarScrolledForVideoRef.current = false;
   }, [workflowMode]);
 
   const visitedTitlesRef = useRef<string[]>([]);
+  const recordedSkippedTitlesRef = useRef<Set<string>>(new Set());
+  const lastFeedFingerprintRef = useRef<string>('');
+  const stuckFeedCountRef = useRef<number>(0);
   const feedSwipesSinceSearchRef = useRef(0);
   const keywordCursorRef = useRef(0);
   const screenBlobUrlRef = useRef<string | null>(null);
@@ -245,14 +277,64 @@ export function RealDeviceAdbPanel({
     };
   }, []);
 
+  const urlCheckRef = useRef(urlCheck);
+  urlCheckRef.current = urlCheck;
+  const selectedDeviceRef = useRef(selectedDevice);
+  selectedDeviceRef.current = selectedDevice;
+  const onEnterTakeoverRef = useRef<(reason: string) => void>(() => {});
+  const onEnterLockStandbyRef = useRef<(reason: string) => void>(() => {});
+
   const sleepCancellable = useCallback(async (seconds: number, label: string) => {
     const totalMs = Math.max(200, Math.round(seconds * 1000));
     const started = Date.now();
+    let lastFastPollAt = started;
     setPhaseLabel(label);
     while (runnerActiveRef.current) {
-      const remaining = Math.max(0, (totalMs - (Date.now() - started)) / 1000);
+      const now = Date.now();
+      const remaining = Math.max(0, (totalMs - (now - started)) / 1000);
       setDwellCountdown(Math.round(remaining * 10) / 10);
       if (remaining <= 0) return true;
+
+      // Fast ~1s hardware lock & touch check during dwell (60ms endpoint, skips on 404 for older bridge)
+      if (
+        deviceStateSupportedRef.current &&
+        totalMs >= 900 &&
+        now - lastFastPollAt >= 1000 &&
+        urlCheckRef.current.valid &&
+        selectedDeviceRef.current
+      ) {
+        lastFastPollAt = now;
+        try {
+          const res = await fetch(
+            `${urlCheckRef.current.normalized}/api/device-state?serial=${encodeURIComponent(selectedDeviceRef.current.serial)}&t=${now}`,
+            { cache: 'no-store' }
+          );
+          if (res.status === 404) {
+            deviceStateSupportedRef.current = false;
+          } else if (res.ok) {
+            const data = await res.json();
+            if (!runnerActiveRef.current) break;
+            if (data?.screenOff || data?.keyguardLocked) {
+              onEnterLockStandbyRef.current(
+                data.screenOff
+                  ? '检测到手机硬件息屏（屏幕已关闭），已即时暂停等待解锁后自动恢复'
+                  : '检测到手机已进入锁屏状态，已即时暂停等待解锁后自动恢复'
+              );
+              setDwellCountdown(0);
+              return false;
+            }
+            if (data?.humanTouchDetected) {
+              onEnterTakeoverRef.current('检测到你在真机屏幕上手动操作，脚本已立即暂停交出控制权');
+              setDwellCountdown(0);
+              return false;
+            }
+          }
+        } catch {
+          // Ignore transient poll errors during dwell
+        }
+      }
+
+      if (!runnerActiveRef.current) break;
       await new Promise((r) => window.setTimeout(r, Math.min(350, remaining * 1000)));
     }
     setDwellCountdown(0);
@@ -419,10 +501,65 @@ export function RealDeviceAdbPanel({
     [urlCheck, selectedDevice, pushRealLog, onRaiseRealAlert]
   );
 
+  const enterScreenLockedStandby = useCallback(
+    (reason: string) => {
+      if (lockedStandbyRef.current && !runnerActiveRef.current) return;
+      runnerActiveRef.current = false;
+      setRealRunnerActive(false);
+      setTakeoverInfo(null);
+      setDwellCountdown(0);
+      lockedStandbyRef.current = true;
+      setLockedStandbyInfo({ reason, pausedAt: Date.now() });
+      setPhaseLabel('手机已息屏/锁屏，已安全暂停（解锁后自动恢复）');
+      pushRealLog('amber', reason);
+      onPushAuditLog('异常', 'exception', `[真机ADB] ${reason}`);
+      onRaiseRealAlert?.(
+        '真机已锁屏或息屏（等待解锁自动恢复）',
+        `${reason}。解锁亮屏后脚本将自动恢复继续执行，无需手动重按开始。`,
+        'high'
+      );
+    },
+    [pushRealLog, onPushAuditLog, onRaiseRealAlert]
+  );
+
+  const resumeFromLockStandby = useCallback(async () => {
+    lockedStandbyRef.current = false;
+    setLockedStandbyInfo(null);
+    setTakeoverInfo(null);
+    // Clear touch flag so the user's unlock swipe/PIN is NOT misread as manual takeover!
+    if (urlCheck.valid && selectedDevice) {
+      try {
+        await fetch(`${urlCheck.normalized}/api/clear-takeover`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ serial: selectedDevice.serial }),
+        });
+      } catch {
+        // Older bridge without /api/clear-takeover; safe to ignore
+      }
+    }
+    unknownRecoveryCountRef.current = 0;
+    authorProfileRecoveryCountRef.current = 0;
+    justExitedAuthorProfileRef.current = false;
+    inspectFailCountRef.current = 0;
+    networkRetryCountRef.current = 0;
+    watchdogHistoryRef.current = [];
+    currentNoteTypeRef.current = undefined;
+    currentNoteTitleRef.current = '';
+    currentVideoDurationSecRef.current = undefined;
+    currentImageTotalPagesRef.current = undefined;
+    setCommandDiagnosis(null);
+    setRealRunnerActive(true);
+    pushRealLog('teal', '检测到手机已解锁亮屏，已自动恢复真机巡航');
+    onPushAuditLog('恢复', 'recovery', '[真机ADB] 检测到手机已解锁亮屏，已自动恢复任务执行');
+  }, [urlCheck, selectedDevice, pushRealLog, onPushAuditLog]);
+
   const enterUserTakeover = useCallback(
     (reason: string) => {
       runnerActiveRef.current = false;
       setRealRunnerActive(false);
+      lockedStandbyRef.current = false;
+      setLockedStandbyInfo(null);
       setDwellCountdown(0);
       setPhaseLabel('人工临时接管中 · 已让出手机控制权');
       const cfg = configRef.current;
@@ -444,8 +581,13 @@ export function RealDeviceAdbPanel({
     [pushRealLog, onPushAuditLog]
   );
 
+  onEnterTakeoverRef.current = enterUserTakeover;
+  onEnterLockStandbyRef.current = enterScreenLockedStandby;
+
   const handleResumeFromTakeover = useCallback(async () => {
     setTakeoverInfo(null);
+    lockedStandbyRef.current = false;
+    setLockedStandbyInfo(null);
     if (urlCheck.valid && selectedDevice) {
       try {
         await fetch(`${urlCheck.normalized}/api/clear-takeover`, {
@@ -458,6 +600,16 @@ export function RealDeviceAdbPanel({
       }
     }
     unknownRecoveryCountRef.current = 0;
+    authorProfileRecoveryCountRef.current = 0;
+    justExitedAuthorProfileRef.current = false;
+    inspectFailCountRef.current = 0;
+    networkRetryCountRef.current = 0;
+    watchdogHistoryRef.current = [];
+    currentNoteTypeRef.current = undefined;
+    currentNoteTitleRef.current = '';
+    currentMatchedKwRef.current = null;
+    currentVideoDurationSecRef.current = undefined;
+    currentImageTotalPagesRef.current = undefined;
     setCommandDiagnosis(null);
     setRealRunnerActive(true);
     pushRealLog('teal', '已结束人工临时接管，正在重新识别真机当前页面并恢复自动巡航');
@@ -465,6 +617,7 @@ export function RealDeviceAdbPanel({
   }, [urlCheck, selectedDevice, pushRealLog, onPushAuditLog]);
 
   // Countdown & auto-resume effect when userTakeoverMode === 'auto_resume'
+  // Enterprise guardrail: resets countdown whenever physical screen touches are still active!
   useEffect(() => {
     if (!takeoverInfo || takeoverInfo.autoResumeRemainSec === null) return;
     if (takeoverInfo.autoResumeRemainSec <= 0) {
@@ -481,8 +634,64 @@ export function RealDeviceAdbPanel({
     return () => window.clearTimeout(timer);
   }, [takeoverInfo, handleResumeFromTakeover]);
 
+  // Poll bridge touch recency while takeover auto-resume is ticking so we NEVER snatch control while user is still swiping
+  useEffect(() => {
+    if (!takeoverInfo || takeoverInfo.autoResumeRemainSec === null) return;
+    if (!urlCheck.valid || !selectedDevice) return;
+    const pollId = window.setInterval(async () => {
+      try {
+        const res = await fetch(
+          `${urlCheck.normalized}/api/inspect?serial=${encodeURIComponent(selectedDevice.serial)}&t=${Date.now()}`,
+          { cache: 'no-store' }
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        if (shouldResetTakeoverCountdown(data?.msSinceHumanTouch, 3500)) {
+          const resetSec = Math.max(
+            10,
+            Math.min(120, Math.round(configRef.current.userTakeoverAutoResumeSec ?? 25))
+          );
+          setTakeoverInfo((prev) =>
+            prev && prev.autoResumeRemainSec !== null && prev.autoResumeRemainSec < resetSec
+              ? { ...prev, autoResumeRemainSec: resetSec }
+              : prev
+          );
+        }
+      } catch {
+        // Ignore transient poll errors during takeover
+      }
+    }, 2000);
+    return () => window.clearInterval(pollId);
+  }, [Boolean(takeoverInfo && takeoverInfo.autoResumeRemainSec !== null), urlCheck.valid, urlCheck.normalized, selectedDevice]);
+
+  const sendSafeTap = useCallback(
+    async (target: { x: number; y: number }, label = '') => {
+      if (!selectedDevice) return false;
+      const check = isSafeTapTarget(
+        target.x,
+        target.y,
+        selectedDevice.width,
+        selectedDevice.height,
+        label
+      );
+      if (!check.safe) {
+        pushRealLog('amber', `安全点击护栏已拦截高危/越界点击：${check.reason}`);
+        onRecordRealEvent({ kind: 'drift_recovery' });
+        return false;
+      }
+      const clamped = clampTapCoordinates(
+        target.x,
+        target.y,
+        selectedDevice.width,
+        selectedDevice.height
+      );
+      return sendBridgePost('/api/tap', clamped);
+    },
+    [selectedDevice, sendBridgePost, pushRealLog, onRecordRealEvent]
+  );
+
   const inspectRealScreen = useCallback(async (): Promise<
-    (ScreenInspectionResult & { humanTouchDetected?: boolean }) | null
+    (ScreenInspectionResult & { humanTouchDetected?: boolean; msSinceHumanTouch?: number | null }) | null
   > => {
     if (!urlCheck.valid || !selectedDevice) return null;
     setInspectLoading(true);
@@ -511,15 +720,28 @@ export function RealDeviceAdbPanel({
         selectedDevice.foregroundPackage || '',
         typeof data.activityName === 'string' ? data.activityName : '',
         Boolean(data.idleBlocked),
-        currentNoteTypeRef.current
+        currentNoteTypeRef.current,
+        {
+          screenOff: Boolean(data.screenOff),
+          keyguardLocked: Boolean(data.keyguardLocked),
+          imeVisible: Boolean(data.imeVisible),
+        }
       );
       setLastInspection(parsed);
+      if (
+        parsed.detectedSearchQuery &&
+        (parsed.feedSource === 'search_results' || parsed.pageType === 'search_wrong_tab')
+      ) {
+        setAnchoredKeyword(parsed.detectedSearchQuery);
+      }
       if (parsed.cards.length > 0) {
         onSyncDetectedCards?.(parsed.cards);
       }
       return {
         ...parsed,
         humanTouchDetected: Boolean(data.humanTouchDetected),
+        msSinceHumanTouch:
+          typeof data.msSinceHumanTouch === 'number' ? data.msSinceHumanTouch : null,
       };
     } catch (err) {
       pushRealLog(
@@ -530,7 +752,7 @@ export function RealDeviceAdbPanel({
     } finally {
       setInspectLoading(false);
     }
-  }, [urlCheck, selectedDevice, pushRealLog, onSyncDetectedCards]);
+  }, [urlCheck, selectedDevice, pushRealLog, onSyncDetectedCards, setAnchoredKeyword]);
 
   const handleLaunchRealXhs = useCallback(async () => {
     if (!selectedDevice) return;
@@ -547,21 +769,25 @@ export function RealDeviceAdbPanel({
   const handleSearchKeywordOnPhone = useCallback(
     async (keyword: string) => {
       if (!selectedDevice) return false;
-      pushRealLog('teal', `正在真机小红书搜索垂直赛道词：「${keyword}」…`);
-      const ok = await sendBridgePost('/api/search-xhs', { keyword });
+      const cleaned = keyword.trim();
+      if (!cleaned) return false;
+      pushRealLog('teal', `正在真机小红书搜索垂直赛道词：「${cleaned}」…`);
+      const ok = await sendBridgePost('/api/search-xhs', { keyword: cleaned });
       if (ok) {
+        setAnchoredKeyword(cleaned);
         searchTabSwitchedRef.current = false;
+        tabBarScrolledForVideoRef.current = false;
         currentNoteTypeRef.current = undefined;
         currentVideoDurationSecRef.current = undefined;
         currentImageTotalPagesRef.current = undefined;
-        onPushAuditLog('任务', 'action', `[真机ADB] 搜索垂直赛道词「${keyword}」`);
+        onPushAuditLog('任务', 'action', `[真机ADB] 搜索垂直赛道词「${cleaned}」`);
         window.setTimeout(() => {
           void fetchRealScreenshot(urlCheck.normalized, selectedDevice.serial);
         }, 1600);
       }
       return ok;
     },
-    [selectedDevice, sendBridgePost, onPushAuditLog, fetchRealScreenshot, urlCheck.normalized, pushRealLog]
+    [selectedDevice, sendBridgePost, onPushAuditLog, fetchRealScreenshot, urlCheck.normalized, pushRealLog, setAnchoredKeyword]
   );
 
   const handleRealSwipeOnce = useCallback(async () => {
@@ -669,9 +895,11 @@ export function RealDeviceAdbPanel({
   const handleTapDetectedCard = useCallback(
     async (card: DetectedNoteCard) => {
       if (!selectedDevice) return false;
-      const ok = await sendBridgePost('/api/tap', { x: card.cx, y: card.cy });
+      const ok = await sendSafeTap({ x: card.cx, y: card.cy }, card.title);
       if (ok) {
         visitedTitlesRef.current = [card.title, ...visitedTitlesRef.current].slice(0, 60);
+        authorProfileRecoveryCountRef.current = 0;
+        justExitedAuthorProfileRef.current = false;
         currentNoteTitleRef.current = card.title;
         currentNoteTypeRef.current = card.type;
         currentMatchedKwRef.current = card.matchedKeyword;
@@ -741,11 +969,65 @@ export function RealDeviceAdbPanel({
     return () => window.clearInterval(timer);
   }, [bridgeStatus, selectedDevice, autoMirror, urlCheck.valid, urlCheck.normalized, fetchRealScreenshot]);
 
+  // Auto-resume polling when paused in lock-screen standby: resumes automatically once phone is unlocked!
+  useEffect(() => {
+    if (!lockedStandbyInfo || bridgeStatus !== 'connected' || !selectedDevice || !urlCheck.valid) {
+      return;
+    }
+    let cancelled = false;
+    let inFlight = false;
+    const pollId = window.setInterval(async () => {
+      if (cancelled || inFlight || !lockedStandbyRef.current) return;
+      inFlight = true;
+      try {
+        let unlocked = false;
+        if (deviceStateSupportedRef.current) {
+          const res = await fetch(
+            `${urlCheck.normalized}/api/device-state?serial=${encodeURIComponent(selectedDevice.serial)}&t=${Date.now()}`,
+            { cache: 'no-store' }
+          );
+          if (res.status === 404) {
+            deviceStateSupportedRef.current = false;
+          } else if (res.ok) {
+            const data = await res.json();
+            unlocked = shouldAutoResumeFromLockStandby({
+              screenOff: Boolean(data.screenOff),
+              keyguardLocked: Boolean(data.keyguardLocked),
+            });
+          }
+        }
+        if (!deviceStateSupportedRef.current) {
+          const check = await inspectRealScreen();
+          if (check) {
+            unlocked = shouldAutoResumeFromLockStandby({ pageType: check.pageType });
+          }
+        }
+        if (unlocked && !cancelled && lockedStandbyRef.current) {
+          setPhaseLabel('检测到手机已解锁，正在准备自动恢复巡航…');
+          await new Promise((r) => window.setTimeout(r, 1200));
+          if (!cancelled && lockedStandbyRef.current) {
+            await resumeFromLockStandby();
+          }
+        }
+      } catch {
+        // Ignore transient poll errors while locked
+      } finally {
+        inFlight = false;
+      }
+    }, 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(pollId);
+    };
+  }, [lockedStandbyInfo, bridgeStatus, selectedDevice, urlCheck.valid, urlCheck.normalized, inspectRealScreen, resumeFromLockStandby]);
+
   // Respond to global emergency stop triggered from header or other views
   useEffect(() => {
     if (emergencyStopNonce <= 0) return;
     runnerActiveRef.current = false;
     setRealRunnerActive(false);
+    lockedStandbyRef.current = false;
+    setLockedStandbyInfo(null);
     setDwellCountdown(0);
     setPhaseLabel('已响应全局熔断停止');
     if (bridgeStatus === 'connected' && selectedDevice) {
@@ -768,8 +1050,12 @@ export function RealDeviceAdbPanel({
         const cfg = configRef.current;
         const mode = workflowModeRef.current;
 
-        // Guard 1: Enforce daily watch-time cap if enabled
-        if (cfg.stopOnCapReached && todayWatchedMinRef.current >= cfg.dailyMaxHours * 60) {
+        // Guard 1: Enforce daily watch-time cap only when a custom positive cap (> 0) is enabled
+        if (
+          cfg.stopOnCapReached &&
+          cfg.dailyMaxHours > 0 &&
+          todayWatchedMinRef.current >= cfg.dailyMaxHours * 60
+        ) {
           runnerActiveRef.current = false;
           setRealRunnerActive(false);
           setPhaseLabel(`已达今日观看上限 (${cfg.dailyMaxHours}h)，自动停止`);
@@ -799,7 +1085,43 @@ export function RealDeviceAdbPanel({
 
         // CASE A: Bridge UI/Activity inspection succeeded — execute real page-aware workflow!
         if (inspection) {
-          // Highest priority: Real physical finger touch detected on the phone -> immediately yield control!
+          inspectFailCountRef.current = 0;
+
+          const checkWatchdog = (key: string, desc: string): boolean => {
+            const evalRes = evaluateActionWatchdog(
+              watchdogHistoryRef.current,
+              key,
+              Date.now(),
+              45000,
+              5
+            );
+            watchdogHistoryRef.current = evalRes.nextHistory;
+            if (evalRes.tripped) {
+              runnerActiveRef.current = false;
+              setRealRunnerActive(false);
+              setPhaseLabel(`触发防死循环熔断：${desc}`);
+              pushRealLog(
+                'crimson',
+                `防死循环看门狗已熔断暂停：45 秒内连续触发 ${evalRes.count} 次「${desc}」，已停止避免异常重复操作`
+              );
+              onPushAuditLog('异常', 'exception', `[真机ADB] 触发防死循环看门狗熔断：${desc}`);
+              onRaiseRealAlert?.(
+                '真机防死循环看门狗熔断',
+                `45 秒内连续触发 ${evalRes.count} 次「${desc}」，任务已自动安全暂停，请查看手机当前页面状态。`,
+                'high'
+              );
+              return true;
+            }
+            return false;
+          };
+
+          // Highest priority 1: Screen off / Keyguard lock -> pause immediately & auto-resume once unlocked!
+          if (inspection.pageType === 'screen_locked') {
+            enterScreenLockedStandby(inspection.summary);
+            break;
+          }
+
+          // Highest priority 2: Real physical finger touch detected on the phone -> immediately yield control!
           if (inspection.humanTouchDetected) {
             enterUserTakeover('检测到你在真机屏幕上手动操作，脚本已立即暂停交出控制权');
             break;
@@ -819,7 +1141,39 @@ export function RealDeviceAdbPanel({
             break;
           }
 
+          if (inspection.pageType === 'network_error') {
+            networkRetryCountRef.current += 1;
+            const retryNo = networkRetryCountRef.current;
+            if (retryNo > 3) {
+              runnerActiveRef.current = false;
+              setRealRunnerActive(false);
+              setPhaseLabel('网络连续加载失败，已安全暂停等待网络恢复');
+              pushRealLog('crimson', '真机连续 3 次网络加载失败，已触发断网熔断暂停，避免无意义空滑');
+              onPushAuditLog('异常', 'exception', '[真机ADB] 连续 3 次网络加载失败，自动熔断暂停');
+              onRaiseRealAlert?.(
+                '真机网络异常/内容加载失败',
+                '小红书连续 3 次提示网络异常，任务已自动安全暂停，请检查手机 Wi-Fi 或移动网络。',
+                'medium'
+              );
+              break;
+            }
+            onRecordRealEvent({ kind: 'drift_recovery' });
+            const waitSec = retryNo * 3;
+            if (inspection.retryTarget) {
+              setPhaseLabel(`网络异常，点击「${inspection.retryTarget.label}」退避重试 (${retryNo}/3)…`);
+              pushRealLog('amber', `${inspection.summary}（第 ${retryNo}/3 次退避重试）`);
+              await sendSafeTap(inspection.retryTarget, inspection.retryTarget.label);
+            } else {
+              setPhaseLabel(`检测到网络异常，退避等待 ${waitSec}s 后重试 (${retryNo}/3)…`);
+              pushRealLog('amber', `检测到网络开小差，退避 ${waitSec}s 后重检 (${retryNo}/3)`);
+            }
+            await sleepCancellable(waitSec, `等待网络恢复 (${retryNo}/3)…`);
+            continue;
+          }
+          networkRetryCountRef.current = 0;
+
           if (inspection.pageType === 'other_app') {
+            if (checkWatchdog('other_app_launch', '反复重新拉起小红书')) break;
             setPhaseLabel('小红书不在前台，正在重新拉起…');
             pushRealLog('amber', inspection.summary);
             await sendBridgePost('/api/launch-xhs', {});
@@ -827,29 +1181,142 @@ export function RealDeviceAdbPanel({
             continue;
           }
 
-          // ANTI-DRIFT GUARD 1: Author / UP Profile page -> NEVER swipe! Immediately BACK to redirect!
-          if (inspection.pageType === 'author_profile') {
-            setPhaseLabel('检测到误入作者/UP主主页，立即返回重定向回笔记流…');
-            currentNoteTypeRef.current = undefined;
-            currentVideoDurationSecRef.current = undefined;
-            currentImageTotalPagesRef.current = undefined;
-            onRecordRealEvent({ kind: 'recovery' });
-            pushRealLog('amber', '检测到误入作者/UP主个人主页（非笔记），已立即按返回键重定向回笔记流');
-            onPushAuditLog('恢复', 'recovery', '[真机ADB] 检测到误入作者主页，已自动返回重定向');
+          // FORBIDDEN ZONE GUARD: Publish / Camera / Album editor -> NEVER tap anything, BACK immediately!
+          if (inspection.pageType === 'publish_editor') {
+            if (checkWatchdog('publish_editor_back', '撤离发笔记禁区')) break;
+            setPhaseLabel('检测到误入发笔记/相册禁区，禁止点击并立即返回撤离…');
+            onRecordRealEvent({ kind: 'drift_recovery' });
+            pushRealLog('crimson', inspection.summary);
+            onPushAuditLog('恢复', 'recovery', '[真机ADB] 拦截误入发笔记/相册禁区，已立即返回撤离');
             await handleRealKey('BACK');
-            await sleepCancellable(1.2, '已退出作者主页，正在重新定位笔记流…');
+            await sleepCancellable(1.2, '已撤离发笔记禁区…');
             continue;
           }
 
-          // ANTI-DRIFT GUARD 2: Search drifted onto 「用户」 or 「商品」 tab -> tap back to 全部/图片/视频!
+          // OVERLAY GUARDS: Share sheet / Comment soft-keyboard accidentally opened -> silent BACK immediately (double-BACK if composer bar persists)!
+          if (inspection.pageType === 'share_sheet' || inspection.pageType === 'input_keyboard') {
+            if (checkWatchdog('overlay_dismiss_back', '收起误触分享窗/输入法键盘')) break;
+            setPhaseLabel(
+              inspection.pageType === 'input_keyboard'
+                ? '检测到软键盘误弹，正在无感收起防误发…'
+                : '检测到误触打开分享面板，立即按返回键收起…'
+            );
+            setMetrics((m) => ({ ...m, popupsClosed: m.popupsClosed + 1 }));
+            onRecordRealEvent({ kind: 'popup_closed' });
+            pushRealLog('amber', inspection.summary);
+            onPushAuditLog('恢复', 'recovery', `[真机ADB] ${inspection.summary}`);
+            await handleRealKey('BACK');
+            await sleepCancellable(0.65, '已无感收起误触浮层…');
+            if (inspection.pageType === 'input_keyboard' && runnerActiveRef.current) {
+              const verifyDismiss = await inspectRealScreen();
+              if (verifyDismiss?.pageType === 'input_keyboard' && !verifyDismiss.humanTouchDetected) {
+                await handleRealKey('BACK');
+                await sleepCancellable(0.55, '二次返回彻底关闭评论输入条…');
+              }
+            }
+            continue;
+          }
+
+          // BOTTOM NAV WRONG TAB GUARD: Drifted onto 「消息」/「我」/「市集」 -> re-anchor keyword search or tap 「首页」!
+          if (inspection.pageType === 'wrong_bottom_tab') {
+            if (checkWatchdog('wrong_bottom_tab_tap', `从底部「${inspection.wrongBottomTabName}」切回笔记流`)) break;
+            onRecordRealEvent({ kind: 'drift_recovery' });
+            const lockedKw = activeSearchKeywordRef.current.trim();
+            if (lockedKw && authScopesRef.current.search) {
+              setPhaseLabel(`检测到位于底部「${inspection.wrongBottomTabName}」页，重新定位关键词「${lockedKw}」…`);
+              pushRealLog(
+                'amber',
+                `检测到当前位于底部「${inspection.wrongBottomTabName}」页，已直接重定位回搜索词「${lockedKw}」`
+              );
+              onPushAuditLog(
+                '恢复',
+                'recovery',
+                `[真机ADB] 从底部「${inspection.wrongBottomTabName}」页重定位回关键词「${lockedKw}」搜索流`
+              );
+              await handleSearchKeywordOnPhone(lockedKw);
+              await sleepCancellable(2.2, `重新加载「${lockedKw}」搜索流…`);
+            } else if (inspection.homeTabTarget) {
+              setPhaseLabel(`检测到位于底部「${inspection.wrongBottomTabName}」页，点击「首页」返回…`);
+              pushRealLog('amber', inspection.summary);
+              onPushAuditLog('恢复', 'recovery', `[真机ADB] 从「${inspection.wrongBottomTabName}」页自动切回「首页」发现流`);
+              await sendSafeTap(inspection.homeTabTarget, '首页');
+              await sleepCancellable(1.4, '正在切回小红书首页发现流…');
+            } else {
+              await sendBridgePost('/api/launch-xhs', {});
+              await sleepCancellable(2.0, '重新定位小红书首页…');
+            }
+            continue;
+          }
+
+          // ANTI-DRIFT GUARD 1: Author / UP Profile page -> NEVER swipe! Escalate BACK -> re-anchor active search/home!
+          if (inspection.pageType === 'author_profile') {
+            if (checkWatchdog('author_profile_recover', '作者主页反复重定向')) break;
+            currentNoteTypeRef.current = undefined;
+            currentNoteTitleRef.current = '';
+            currentVideoDurationSecRef.current = undefined;
+            currentImageTotalPagesRef.current = undefined;
+            const decision = resolveAuthorProfileRecoveryAction(
+              authorProfileRecoveryCountRef.current,
+              authScopesRef.current.search
+            );
+            authorProfileRecoveryCountRef.current = decision.nextAttempts;
+            justExitedAuthorProfileRef.current = decision.markRecoveredFromAuthor;
+            onRecordRealEvent({ kind: 'drift_recovery' });
+
+            if (decision.action === 'press_back') {
+              setPhaseLabel(
+                `检测到位于作者/UP主主页，按返回键重定向回笔记流 (${decision.nextAttempts}/2)…`
+              );
+              pushRealLog(
+                'amber',
+                `检测到当前处于作者/UP主个人主页（非笔记），已立即按返回键重定向回笔记流 (${decision.nextAttempts}/2)`
+              );
+              onPushAuditLog(
+                '恢复',
+                'recovery',
+                `[真机ADB] 检测到位于作者主页，已自动返回重定向 (${decision.nextAttempts}/2)`
+              );
+              await handleRealKey('BACK');
+              await sleepCancellable(1.3, '已退出作者主页，正在重新定位笔记流…');
+            } else if (decision.action === 'reanchor_search') {
+              const kw = pickRecoverySearchKeyword(
+                activeSearchKeywordRef.current,
+                cfg,
+                keywordCursorRef.current
+              );
+              setPhaseLabel(`连续停留在作者主页，重新搜索「${kw}」直达真实笔记流…`);
+              pushRealLog(
+                'amber',
+                `连续按返回键仍处于作者主页，已自动重新定位关键词「${kw}」搜索笔记流`
+              );
+              onPushAuditLog(
+                '恢复',
+                'recovery',
+                `[真机ADB] 作者主页连续返回未退出，已重新定位搜索「${kw}」`
+              );
+              await handleSearchKeywordOnPhone(kw);
+              await sleepCancellable(2.3, `重新加载「${kw}」笔记流…`);
+            } else {
+              setPhaseLabel('连续停留在作者主页，正在重新定位小红书首页…');
+              pushRealLog('amber', '连续按返回键仍处于作者主页，已重新拉起小红书首页恢复浏览');
+              await sendBridgePost('/api/launch-xhs', {});
+              await sleepCancellable(2.0, '重新定位小红书首页…');
+            }
+            continue;
+          }
+
+          // ANTI-DRIFT GUARD 2: Search drifted onto 「用户」 / 「商品」 / 「直播」 tab -> tap back to 全部/图片/视频!
           if (inspection.pageType === 'search_wrong_tab') {
+            if (checkWatchdog('search_wrong_tab_recover', '搜索栏偏移切回')) break;
+            justExitedAuthorProfileRef.current = false;
+            authorProfileRecoveryCountRef.current = 0;
             const redirectTarget =
               mode === 'image_notes'
                 ? inspection.imageTabTarget ?? inspection.allTabTarget
                 : mode === 'video_stream'
                   ? inspection.videoTabTarget ?? inspection.allTabTarget
                   : inspection.allTabTarget ?? inspection.imageTabTarget;
-            onRecordRealEvent({ kind: 'recovery' });
+            onRecordRealEvent({ kind: 'drift_recovery' });
             if (redirectTarget) {
               setPhaseLabel(`检测到搜索页偏移到「${inspection.wrongSearchTabName}」栏，自动切回笔记栏…`);
               pushRealLog(
@@ -861,12 +1328,16 @@ export function RealDeviceAdbPanel({
                 'recovery',
                 `[真机ADB] 搜索偏移至「${inspection.wrongSearchTabName}」栏，已自动切回笔记流`
               );
-              await sendBridgePost('/api/tap', redirectTarget);
+              await sendSafeTap(redirectTarget, '切回笔记栏');
               await sleepCancellable(1.5, '正在切回真实笔记搜索结果…');
             } else {
-              const kw = pickActiveKeyword(cfg, keywordCursorRef.current);
-              setPhaseLabel(`搜索页处于「${inspection.wrongSearchTabName}」栏，正在重新搜索重定向…`);
-              pushRealLog('amber', `搜索页偏移至「${inspection.wrongSearchTabName}」栏，正在重新搜索「${kw}」重定向回笔记流`);
+              const kw = pickRecoverySearchKeyword(
+                activeSearchKeywordRef.current,
+                cfg,
+                keywordCursorRef.current
+              );
+              setPhaseLabel(`搜索页处于「${inspection.wrongSearchTabName}」栏，正在重新定位「${kw}」…`);
+              pushRealLog('amber', `搜索页偏移至「${inspection.wrongSearchTabName}」栏，正在重新定位搜索「${kw}」笔记流`);
               await handleSearchKeywordOnPhone(kw);
               await sleepCancellable(2.2, `重新加载「${kw}」笔记流…`);
             }
@@ -874,9 +1345,10 @@ export function RealDeviceAdbPanel({
           }
 
           if (inspection.pageType === 'popup' && inspection.isMisclickSheet) {
+            if (checkWatchdog('misclick_sheet_back', '撤销误触反馈菜单')) break;
             setPhaseLabel('检测到误触反馈菜单，立即按返回键撤销…');
             setMetrics((m) => ({ ...m, popupsClosed: m.popupsClosed + 1 }));
-            onRecordRealEvent({ kind: 'recovery' });
+            onRecordRealEvent({ kind: 'popup_closed' });
             pushRealLog('amber', inspection.summary);
             onPushAuditLog('恢复', 'recovery', '[真机ADB] 检测到误触「不感兴趣/举报」菜单，已立即返回撤销');
             await handleRealKey('BACK');
@@ -885,12 +1357,13 @@ export function RealDeviceAdbPanel({
           }
 
           if (inspection.pageType === 'popup' && inspection.popupDismissTarget) {
+            if (checkWatchdog('popup_dismiss_tap', `关闭弹窗「${inspection.popupDismissTarget.label}」`)) break;
             const target = inspection.popupDismissTarget;
             setPhaseLabel(`自动关闭弹窗「${target.label}」`);
-            const ok = await sendBridgePost('/api/tap', { x: target.x, y: target.y });
+            const ok = await sendSafeTap({ x: target.x, y: target.y }, target.label);
             if (ok) {
               setMetrics((m) => ({ ...m, popupsClosed: m.popupsClosed + 1 }));
-              onRecordRealEvent({ kind: 'recovery' });
+              onRecordRealEvent({ kind: 'popup_closed' });
               pushRealLog('teal', `已自动关闭真机弹窗：「${target.label}」`);
               onPushAuditLog('恢复', 'recovery', `[真机ADB] 自动关闭弹窗「${target.label}」`);
             }
@@ -899,20 +1372,29 @@ export function RealDeviceAdbPanel({
           }
 
           if (inspection.pageType === 'ad_or_live' && cfg.skipLiveAndAds) {
-            setPhaseLabel('检测到直播/广告推广，立即跳过…');
+            if (checkWatchdog('ad_or_live_back', '跳过广告/直播/商品页')) break;
+            setPhaseLabel('检测到直播/商品/广告推广，立即跳过…');
             setMetrics((m) => ({ ...m, skippedAds: m.skippedAds + 1 }));
-            onRecordRealEvent({ kind: 'recovery' });
-            pushRealLog('amber', '识别到直播间/广告页，按策略立即跳过');
-            onPushAuditLog('恢复', 'recovery', '[真机ADB] 识别到直播/广告，已自动跳过');
+            onRecordRealEvent({
+              kind: 'skipped_note',
+              noteTitle: currentNoteTitleRef.current || inspection.summary,
+              noteType: currentNoteTypeRef.current || 'video',
+              isAdOrLive: true,
+              skipReason: inspection.summary.includes('商品') ? '商品详情/带货页' : '全屏直播/广告推广',
+            });
+            onRecordRealEvent({ kind: 'drift_recovery' });
+            pushRealLog('amber', inspection.summary);
+            onPushAuditLog('恢复', 'recovery', `[真机ADB] ${inspection.summary}`);
             await handleRealKey('BACK');
-            await sleepCancellable(1.0, '已跳过广告/直播…');
+            await sleepCancellable(1.0, '已跳过广告/直播/商品页…');
             continue;
           }
 
           if (inspection.pageType === 'ai_answer') {
+            if (checkWatchdog('ai_answer_back', '退出问点点AI页')) break;
             setPhaseLabel('检测到小红书 AI 回答（问点点）页，立即返回跳过…');
             currentNoteTypeRef.current = undefined;
-            onRecordRealEvent({ kind: 'recovery' });
+            onRecordRealEvent({ kind: 'drift_recovery' });
             pushRealLog('amber', '识别到小红书 AI 回答/问点点页面（非真实笔记），已立即返回跳过');
             onPushAuditLog('恢复', 'recovery', '[真机ADB] 识别到小红书 AI 回答页，已自动返回跳过');
             await handleRealKey('BACK');
@@ -931,16 +1413,20 @@ export function RealDeviceAdbPanel({
                 'amber',
                 `当前页面未识别（${inspection.nodeCount} 节点，避免误操作停止翻页），已自动按返回键重定向 (${tries}/2)`
               );
-              onRecordRealEvent({ kind: 'recovery' });
+              onRecordRealEvent({ kind: 'drift_recovery' });
               await handleRealKey('BACK');
               await sleepCancellable(1.4, '等待返回后重新识别页面…');
               continue;
             }
             unknownRecoveryCountRef.current = 0;
             if (authScopesRef.current.search) {
-              const kw = pickActiveKeyword(cfg, keywordCursorRef.current++);
-              setPhaseLabel(`连续未识别，重新搜索「${kw}」定向回真实笔记流…`);
-              pushRealLog('amber', `连续未识别页面，已自动重新搜索赛道词「${kw}」重定向回真实笔记列表`);
+              const kw = pickRecoverySearchKeyword(
+                activeSearchKeywordRef.current,
+                cfg,
+                keywordCursorRef.current
+              );
+              setPhaseLabel(`连续未识别，重新定位「${kw}」定向回真实笔记流…`);
+              pushRealLog('amber', `连续未识别页面，已自动重新定位赛道词「${kw}」返回真实笔记列表`);
               await handleSearchKeywordOnPhone(kw);
               await sleepCancellable(2.4, `重新定位「${kw}」笔记流…`);
             } else {
@@ -955,6 +1441,24 @@ export function RealDeviceAdbPanel({
 
           // REAL VIDEO DETAIL PAGE:
           if (inspection.pageType === 'video_detail') {
+            authorProfileRecoveryCountRef.current = 0;
+            if (justExitedAuthorProfileRef.current) {
+              justExitedAuthorProfileRef.current = false;
+              currentNoteTypeRef.current = undefined;
+              currentVideoDurationSecRef.current = undefined;
+              if (mode === 'video_stream') {
+                setPhaseLabel('已从作者主页返回视频，上滑切下一条新视频…');
+                pushRealLog('teal', '已从作者主页退回原视频，自动上滑切换至下一条新视频');
+                await handleRealSwipeOnce();
+                await sleepCancellable(1.4, '切换下一条视频…');
+              } else {
+                setPhaseLabel('已从作者主页退回原视频，继续返回笔记列表…');
+                pushRealLog('teal', '已从作者主页退回原视频，自动返回笔记首页/瀑布流继续巡航');
+                await handleRealKey('BACK');
+                await sleepCancellable(1.3, '返回笔记瀑布流…');
+              }
+              continue;
+            }
             if (mode === 'image_notes') {
               setPhaseLabel('纯图文模式：检测到视频页，立即返回列表寻找图文…');
               pushRealLog('amber', '当前为「纯看图文笔记」模式，跳过视频流并立即返回瀑布流找图文');
@@ -999,19 +1503,77 @@ export function RealDeviceAdbPanel({
             );
             if (!finished) break;
 
+            // POST-DWELL ANTI-SNATCH & PAGE VERIFICATION:
+            // Never tap old video comment/like targets or swipe if the user touched the screen or left the video during playback!
+            const postVideoCheck = await inspectRealScreen();
+            if (postVideoCheck?.pageType === 'screen_locked') {
+              enterScreenLockedStandby(postVideoCheck.summary);
+              break;
+            }
+            if (postVideoCheck?.humanTouchDetected) {
+              enterUserTakeover('检测到你在视频播放期间亲自触屏操作，脚本已暂停交出控制权');
+              break;
+            }
+            if (postVideoCheck && postVideoCheck.pageType !== 'video_detail') {
+              pushRealLog(
+                'amber',
+                `视频停留期间页面已切换为「${postVideoCheck.pageType}」，取消旧视频评论/滑动操作并重新定位`
+              );
+              continue;
+            }
+
             // Adaptive comment section reading on video detail when comment button is detected
             let commentDwellTotal = 0;
             const commentPlan = computeCommentScrollPlan(cfg, seedRef.current++);
             if (commentPlan.enabled && inspection.commentTarget && runnerActiveRef.current) {
               setPhaseLabel('打开视频评论区 · 智能识别评论长度…');
-              const opened = await sendBridgePost('/api/tap', inspection.commentTarget);
+              const opened = await sendSafeTap(inspection.commentTarget, '评论');
               if (opened) {
-                if (!(await sleepCancellable(1.2, '正在加载视频评论区…'))) break;
+                if (!(await sleepCancellable(1.1, '正在加载视频评论区…'))) break;
                 let interruptedByUser = false;
+                let shouldSendCloseCommentBack = true;
                 const firstCheck = await inspectRealScreen();
-                if (firstCheck?.humanTouchDetected) {
+                if (firstCheck?.pageType === 'screen_locked') {
+                  enterScreenLockedStandby(firstCheck.summary);
+                  interruptedByUser = true;
+                  shouldSendCloseCommentBack = false;
+                } else if (firstCheck?.humanTouchDetected) {
                   enterUserTakeover('检测到你在视频评论区手动滑屏，脚本已暂停让出控制权');
                   interruptedByUser = true;
+                  shouldSendCloseCommentBack = false;
+                } else if (
+                  firstCheck?.pageType === 'input_keyboard' ||
+                  firstCheck?.pageType === 'share_sheet' ||
+                  firstCheck?.pageType === 'publish_editor'
+                ) {
+                  // CRITICAL: Never swipe over a soft keyboard (prevents typing stray digits like "55" or tapping "发送")!
+                  shouldSendCloseCommentBack = false;
+                  setPhaseLabel('检测到误触弹出软键盘，正在无感收起并恢复视频巡航…');
+                  setMetrics((m) => ({ ...m, popupsClosed: m.popupsClosed + 1 }));
+                  onRecordRealEvent({ kind: 'popup_closed' });
+                  pushRealLog(
+                    'amber',
+                    '打开视频评论区时检测到误触软键盘/输入浮层，已立即无感按返回键收起（零滑动、零误发）'
+                  );
+                  onPushAuditLog(
+                    '恢复',
+                    'recovery',
+                    '[真机ADB] 视频评论区误触软键盘，已无感返回收起防误打字与误发'
+                  );
+                  await handleRealKey('BACK');
+                  await sleepCancellable(0.6, '无感收起软键盘…');
+                  const verifyKey = await inspectRealScreen();
+                  if (verifyKey?.pageType === 'input_keyboard' && !verifyKey.humanTouchDetected) {
+                    await handleRealKey('BACK');
+                    await sleepCancellable(0.5, '二次返回彻底关闭评论输入条…');
+                  }
+                } else if (
+                  firstCheck?.pageType === 'author_profile' ||
+                  firstCheck?.pageType === 'feed' ||
+                  firstCheck?.pageType === 'search_wrong_tab'
+                ) {
+                  shouldSendCloseCommentBack = false;
+                  pushRealLog('amber', '评论区未展开且页面已切换，跳过本条视频评论浏览');
                 } else if (firstCheck?.commentTotalCount === 0) {
                   pushRealLog('neutral', '该视频暂无评论（0 条），智能跳过并收起评论区');
                 } else {
@@ -1052,9 +1614,45 @@ export function RealDeviceAdbPanel({
                       await handleScrollCommentsOnce();
                       if (!(await sleepCancellable(0.45, '校验视频评论区滚动位置…'))) break;
                       const cCheck = await inspectRealScreen();
+                      if (cCheck?.pageType === 'screen_locked') {
+                        enterScreenLockedStandby(cCheck.summary);
+                        interruptedByUser = true;
+                        shouldSendCloseCommentBack = false;
+                        break;
+                      }
                       if (cCheck?.humanTouchDetected) {
                         enterUserTakeover('检测到你在视频评论区手动滑屏，脚本已暂停让出控制权');
                         interruptedByUser = true;
+                        shouldSendCloseCommentBack = false;
+                        break;
+                      }
+                      if (
+                        cCheck?.pageType === 'input_keyboard' ||
+                        cCheck?.pageType === 'share_sheet' ||
+                        cCheck?.pageType === 'publish_editor'
+                      ) {
+                        setPhaseLabel('滑动评论时检测到软键盘弹出，立即无感收起…');
+                        setMetrics((m) => ({ ...m, popupsClosed: m.popupsClosed + 1 }));
+                        onRecordRealEvent({ kind: 'popup_closed' });
+                        pushRealLog(
+                          'amber',
+                          '滑动视频评论区时误触弹出软键盘/浮层，已立即停止滑动并无感返回收起'
+                        );
+                        onPushAuditLog(
+                          '恢复',
+                          'recovery',
+                          '[真机ADB] 滑动视频评论时误触软键盘，已无感返回收起'
+                        );
+                        await handleRealKey('BACK');
+                        await sleepCancellable(0.6, '无感收起软键盘…');
+                        const verifyMidKey = await inspectRealScreen();
+                        if (
+                          verifyMidKey?.pageType === 'input_keyboard' &&
+                          !verifyMidKey.humanTouchDetected
+                        ) {
+                          await handleRealKey('BACK');
+                          await sleepCancellable(0.5, '二次返回彻底关闭评论输入条…');
+                        }
                         break;
                       }
                       const nextFp = cCheck?.viewportFingerprint || '';
@@ -1083,8 +1681,10 @@ export function RealDeviceAdbPanel({
                   }
                 }
                 if (interruptedByUser || !runnerActiveRef.current) break;
-                await handleRealKey('BACK');
-                await sleepCancellable(0.9, '收起视频评论区…');
+                if (shouldSendCloseCommentBack) {
+                  await handleRealKey('BACK');
+                  await sleepCancellable(0.9, '收起视频评论区…');
+                }
               }
             }
 
@@ -1130,6 +1730,24 @@ export function RealDeviceAdbPanel({
 
           // REAL IMAGE NOTE DETAIL PAGE:
           if (inspection.pageType === 'image_note') {
+            authorProfileRecoveryCountRef.current = 0;
+            // If we just backed out of an Author Profile page back onto the note we had swiped out of,
+            // return one more step straight to the note feed/home waterfall so we NEVER loop back into that profile!
+            if (justExitedAuthorProfileRef.current) {
+              justExitedAuthorProfileRef.current = false;
+              currentNoteTypeRef.current = undefined;
+              currentImageTotalPagesRef.current = undefined;
+              setPhaseLabel('已从作者主页退回原图文，继续返回笔记瀑布流…');
+              pushRealLog(
+                'teal',
+                '已从作者主页退回原图文笔记，自动再返回一步回到笔记瀑布流继续巡航（防重复翻页滑入主页）'
+              );
+              onPushAuditLog('恢复', 'recovery', '[真机ADB] 从作者主页退回原图文后，自动返回笔记列表');
+              await handleRealKey('BACK');
+              await sleepCancellable(1.3, '返回笔记首页/瀑布流…');
+              continue;
+            }
+
             if (mode === 'video_stream') {
               setPhaseLabel('纯视频模式：检测到图文页，立即返回列表寻找视频…');
               pushRealLog('amber', '当前为「纯刷视频流」模式，跳过图文笔记并立即返回瀑布流找视频');
@@ -1143,12 +1761,10 @@ export function RealDeviceAdbPanel({
             let totalPages =
               inspection.imageProgress?.total ?? currentImageTotalPagesRef.current;
             const currentPage = inspection.imageProgress?.current ?? 1;
-            const flips = computePlannedImageFlips(
-              cfg,
-              totalPages,
-              seedRef.current++,
-              currentPage
-            );
+            const allowHorizontalFlip = shouldAllowHorizontalFlip(inspection);
+            const flips = allowHorizontalFlip
+              ? computePlannedImageFlips(cfg, totalPages, seedRef.current++, currentPage)
+              : 0;
             const imagePolicyLabel =
               cfg.imageReadPolicy === 'full'
                 ? '全部翻完'
@@ -1169,13 +1785,21 @@ export function RealDeviceAdbPanel({
                       ) / 10
                     )
                   );
-            pushRealLog(
-              'teal',
-              `进入真实图文笔记${totalPages ? `（共 ${totalPages} 页 · 按「${imagePolicyLabel}」）` : `（按「${imagePolicyLabel}」）`}，计划横向翻 ${flips} 页 · 每页停留 ${perPhotoSec}s`
-            );
+            if (!allowHorizontalFlip) {
+              pushRealLog(
+                'neutral',
+                `当前已位于图文${inspection.noteScrollZone === 'comments' ? '评论区' : '正文区'}，跳过横向翻图（防误滑入作者主页）`
+              );
+            } else {
+              pushRealLog(
+                'teal',
+                `进入真实图文笔记${totalPages ? `（共 ${totalPages} 页 · 按「${imagePolicyLabel}」）` : `（按「${imagePolicyLabel}」）`}，计划横向翻 ${flips} 页 · 每页停留 ${perPhotoSec}s`
+              );
+            }
 
-            // Dwell on current/cover image first
+            // Dwell on current/cover image first (only when on photo carousel)
             if (
+              allowHorizontalFlip &&
               !(await sleepCancellable(
                 perPhotoSec,
                 `阅读图文第 ${currentPage}${totalPages ? `/${totalPages}` : ''} 页 · 停留 ${perPhotoSec}s`
@@ -1186,6 +1810,7 @@ export function RealDeviceAdbPanel({
 
             let actualFlips = 0;
             let lastSeenPage = currentPage;
+            let lastFlipFp = inspection.viewportFingerprint || '';
             let exitedNoteEarly = false;
             let takenOverByHuman = false;
 
@@ -1206,29 +1831,62 @@ export function RealDeviceAdbPanel({
               await sleepCancellable(0.65, `校验第 ${pageLabel} 页状态…`);
               if (!runnerActiveRef.current) break;
               const flipCheck = await inspectRealScreen();
-              if (flipCheck?.humanTouchDetected) {
+              if (!flipCheck) {
+                break;
+              }
+              if (flipCheck.pageType === 'screen_locked') {
+                enterScreenLockedStandby(flipCheck.summary);
+                takenOverByHuman = true;
+                break;
+              }
+              if (flipCheck.humanTouchDetected) {
                 enterUserTakeover('检测到你在翻看图文时亲自触屏，脚本已暂停交出控制权');
                 takenOverByHuman = true;
                 break;
               }
-              if (flipCheck?.pageType === 'author_profile') {
+              if (flipCheck.pageType === 'author_profile') {
                 pushRealLog(
                   'amber',
                   '翻图越过末页滑进了作者/UP主主页，已立即停止翻页并按返回键重定向回当前图文'
                 );
-                onRecordRealEvent({ kind: 'recovery' });
+                onRecordRealEvent({ kind: 'drift_recovery' });
+                onPushAuditLog('恢复', 'recovery', '[真机ADB] 翻图误入作者主页，已立即停止翻页并返回');
                 await handleRealKey('BACK');
-                await sleepCancellable(1.1, '已从作者主页返回图文笔记…');
+                await sleepCancellable(1.2, '已从作者主页返回，校验当前页面…');
+                const afterBack = await inspectRealScreen();
+                if (afterBack?.humanTouchDetected) {
+                  enterUserTakeover('检测到你在真机屏幕上手动操作，脚本已暂停交出控制权');
+                  takenOverByHuman = true;
+                  break;
+                }
+                if (!afterBack || afterBack.pageType !== 'image_note') {
+                  // Still on author_profile or already back on feed -> let outer loop handle cleanly
+                  exitedNoteEarly = true;
+                }
                 break;
               }
-              if (
-                flipCheck?.pageType === 'feed' ||
-                flipCheck?.pageType === 'search_wrong_tab'
-              ) {
+              if (flipCheck.pageType === 'input_keyboard' || flipCheck.pageType === 'share_sheet') {
+                setMetrics((m) => ({ ...m, popupsClosed: m.popupsClosed + 1 }));
+                onRecordRealEvent({ kind: 'popup_closed' });
+                pushRealLog('amber', '翻图时检测到误触弹出软键盘/浮层，已立即无感返回收起');
+                onPushAuditLog('恢复', 'recovery', '[真机ADB] 图文翻页误触软键盘/浮层，已无感返回收起');
+                await handleRealKey('BACK');
+                await sleepCancellable(0.6, '无感收起软键盘…');
+                const afterKb = await inspectRealScreen();
+                if (afterKb?.pageType === 'input_keyboard' && !afterKb.humanTouchDetected) {
+                  await handleRealKey('BACK');
+                  await sleepCancellable(0.5, '二次返回关闭输入条…');
+                }
+                break;
+              }
+              if (flipCheck.pageType !== 'image_note') {
                 exitedNoteEarly = true;
                 break;
               }
-              if (flipCheck?.imageProgress) {
+              if (flipCheck.noteScrollZone === 'comments') {
+                break;
+              }
+              if (flipCheck.imageProgress) {
                 totalPages = flipCheck.imageProgress.total;
                 const nextPage = flipCheck.imageProgress.current;
                 if (nextPage <= lastSeenPage) {
@@ -1237,6 +1895,15 @@ export function RealDeviceAdbPanel({
                 }
                 lastSeenPage = nextPage;
               } else {
+                const nextFlipFp = flipCheck.viewportFingerprint || '';
+                if (nextFlipFp && lastFlipFp && nextFlipFp === lastFlipFp) {
+                  pushRealLog(
+                    'neutral',
+                    '检测到翻图后画面未变化（已至末页），已提前停止左滑防误入作者主页'
+                  );
+                  break;
+                }
+                if (nextFlipFp) lastFlipFp = nextFlipFp;
                 lastSeenPage += 1;
               }
 
@@ -1278,6 +1945,11 @@ export function RealDeviceAdbPanel({
                 if (!(await sleepCancellable(0.45, '识别当前处于正文文案还是评论区…'))) break;
 
                 const check = await inspectRealScreen();
+                if (check?.pageType === 'screen_locked') {
+                  enterScreenLockedStandby(check.summary);
+                  takenOverByHuman = true;
+                  break;
+                }
                 if (check?.humanTouchDetected) {
                   enterUserTakeover('检测到你在阅读图文正文/评论时亲自触屏，脚本已暂停让出手机');
                   takenOverByHuman = true;
@@ -1285,9 +1957,28 @@ export function RealDeviceAdbPanel({
                 }
                 if (check?.pageType === 'author_profile') {
                   pushRealLog('amber', '下滑阅读时检测到误入作者主页，已立即返回重定向');
-                  onRecordRealEvent({ kind: 'recovery' });
+                  onRecordRealEvent({ kind: 'drift_recovery' });
                   await handleRealKey('BACK');
-                  await sleepCancellable(1.0, '已退出作者主页…');
+                  await sleepCancellable(1.1, '已退出作者主页…');
+                  exitedNoteEarly = true;
+                  break;
+                }
+                if (
+                  check?.pageType === 'input_keyboard' ||
+                  check?.pageType === 'share_sheet' ||
+                  check?.pageType === 'publish_editor'
+                ) {
+                  setMetrics((m) => ({ ...m, popupsClosed: m.popupsClosed + 1 }));
+                  onRecordRealEvent({ kind: 'popup_closed' });
+                  pushRealLog('amber', '下滑正文时误触弹出软键盘/浮层，已立即无感返回收起');
+                  onPushAuditLog('恢复', 'recovery', '[真机ADB] 图文正文滑动误触软键盘，已无感返回收起');
+                  await handleRealKey('BACK');
+                  await sleepCancellable(0.6, '无感收起软键盘…');
+                  const afterKb = await inspectRealScreen();
+                  if (afterKb?.pageType === 'input_keyboard' && !afterKb.humanTouchDetected) {
+                    await handleRealKey('BACK');
+                    await sleepCancellable(0.5, '二次返回关闭输入条…');
+                  }
                   break;
                 }
                 if (check?.pageType === 'feed' || check?.pageType === 'search_wrong_tab') {
@@ -1388,6 +2079,11 @@ export function RealDeviceAdbPanel({
                     if (!(await sleepCancellable(0.45, '检测评论区是否已到底部…'))) break;
 
                     const cCheck = await inspectRealScreen();
+                    if (cCheck?.pageType === 'screen_locked') {
+                      enterScreenLockedStandby(cCheck.summary);
+                      takenOverByHuman = true;
+                      break;
+                    }
                     if (cCheck?.humanTouchDetected) {
                       enterUserTakeover('检测到你在浏览评论区时亲自触屏接管，脚本已暂停让出手机');
                       takenOverByHuman = true;
@@ -1395,9 +2091,28 @@ export function RealDeviceAdbPanel({
                     }
                     if (cCheck?.pageType === 'author_profile') {
                       pushRealLog('amber', '浏览评论区时检测到误入作者主页，已立即返回重定向');
-                      onRecordRealEvent({ kind: 'recovery' });
+                      onRecordRealEvent({ kind: 'drift_recovery' });
                       await handleRealKey('BACK');
-                      await sleepCancellable(1.0, '已退出作者主页…');
+                      await sleepCancellable(1.1, '已退出作者主页…');
+                      exitedNoteEarly = true;
+                      break;
+                    }
+                    if (
+                      cCheck?.pageType === 'input_keyboard' ||
+                      cCheck?.pageType === 'share_sheet' ||
+                      cCheck?.pageType === 'publish_editor'
+                    ) {
+                      setMetrics((m) => ({ ...m, popupsClosed: m.popupsClosed + 1 }));
+                      onRecordRealEvent({ kind: 'popup_closed' });
+                      pushRealLog('amber', '下滑图文评论区时误触弹出软键盘/浮层，已立即停止滑动并无感返回收起');
+                      onPushAuditLog('恢复', 'recovery', '[真机ADB] 图文评论区滑动误触软键盘，已无感返回收起');
+                      await handleRealKey('BACK');
+                      await sleepCancellable(0.6, '无感收起软键盘…');
+                      const afterKb = await inspectRealScreen();
+                      if (afterKb?.pageType === 'input_keyboard' && !afterKb.humanTouchDetected) {
+                        await handleRealKey('BACK');
+                        await sleepCancellable(0.5, '二次返回关闭输入条…');
+                      }
                       break;
                     }
                     if (cCheck?.pageType === 'feed' || cCheck?.pageType === 'search_wrong_tab') {
@@ -1470,31 +2185,112 @@ export function RealDeviceAdbPanel({
             continue;
           }
 
-          // REAL FEED / SEARCH WATERFALL: auto-switch search tab (图文/图片/视频), then pick strictly matching note card
+          // REAL FEED / SEARCH WATERFALL: enforce active search keyword anchor, auto-switch search tab, then pick card
           if (inspection.pageType === 'feed') {
+            authorProfileRecoveryCountRef.current = 0;
+            justExitedAuthorProfileRef.current = false;
             currentNoteTypeRef.current = undefined;
             currentVideoDurationSecRef.current = undefined;
             currentImageTotalPagesRef.current = undefined;
+
+            // SEARCH CONTEXT ANCHOR GUARD:
+            // If we have an active searched keyword, NEVER silently browse Home Recommend/Discover after returning
+            // from an author profile or drift — immediately re-anchor back to the keyword search results!
+            const anchorDecision = resolveFeedSearchAnchor(
+              inspection,
+              activeSearchKeywordRef.current,
+              authScopesRef.current.search
+            );
+            if (anchorDecision.shouldReanchorSearch && anchorDecision.targetKeyword) {
+              if (checkWatchdog('reanchor_keyword_search', `从推荐页重定向回「${anchorDecision.targetKeyword}」`)) {
+                break;
+              }
+              onRecordRealEvent({ kind: 'drift_recovery' });
+              setPhaseLabel(`检测到退回首页推荐页，正在重新定位「${anchorDecision.targetKeyword}」搜索流…`);
+              pushRealLog(
+                'amber',
+                `检测到返回后落入「首页推荐/发现」页，已拦截误刷推荐流并自动重新定位回关键词「${anchorDecision.targetKeyword}」搜索浏览`
+              );
+              onPushAuditLog(
+                '恢复',
+                'recovery',
+                `[真机ADB] 检测到偏离至首页推荐页，已自动重定向回关键词「${anchorDecision.targetKeyword}」搜索流`
+              );
+              await handleSearchKeywordOnPhone(anchorDecision.targetKeyword);
+              await sleepCancellable(2.3, `正在重新定位「${anchorDecision.targetKeyword}」搜索结果…`);
+              continue;
+            }
 
             // If on Search Results with "图文/图片 / 视频" tabs, switch directly to the matching tab!
             if (mode === 'image_notes' && inspection.imageTabTarget && !searchTabSwitchedRef.current) {
               searchTabSwitchedRef.current = true;
               setPhaseLabel('搜索页自动切换至「图片/图文」Tab…');
-              const ok = await sendBridgePost('/api/tap', inspection.imageTabTarget);
+              const ok = await sendSafeTap(inspection.imageTabTarget, '图文');
               if (ok) {
                 pushRealLog('teal', '已自动点击搜索结果「图片/图文」标签，仅浏览图文笔记');
                 await sleepCancellable(1.5, '加载纯图文搜索结果…');
                 continue;
               }
-            } else if (mode === 'video_stream' && inspection.videoTabTarget && !searchTabSwitchedRef.current) {
+            } else if (
+              mode === 'video_stream' &&
+              !searchTabSwitchedRef.current &&
+              inspection.videoTabTarget
+            ) {
               searchTabSwitchedRef.current = true;
               setPhaseLabel('搜索页自动切换至「视频」Tab…');
-              const ok = await sendBridgePost('/api/tap', inspection.videoTabTarget);
+              const ok = await sendSafeTap(inspection.videoTabTarget, '视频');
               if (ok) {
                 pushRealLog('teal', '已自动点击搜索结果「视频」标签，仅浏览视频流');
                 await sleepCancellable(1.5, '加载纯视频搜索结果…');
                 continue;
               }
+            } else if (
+              mode === 'video_stream' &&
+              !searchTabSwitchedRef.current &&
+              !tabBarScrolledForVideoRef.current &&
+              inspection.videoTabNeedsScrollY &&
+              selectedDevice
+            ) {
+              // 「视频」 tab is occluded by sticky 「问点点」 button -> scroll the top tab bar left first so we NEVER misclick 问点点!
+              tabBarScrolledForVideoRef.current = true;
+              setPhaseLabel('「视频」栏被右侧「问点点」遮挡，先左滑标签栏露出完整「视频」入口…');
+              pushRealLog('amber', '检测到「视频」标签被右侧「问点点」遮挡，已先左滑顶部标签栏避开误触');
+              await sendBridgePost('/api/swipe', {
+                x1: Math.round(selectedDevice.width * 0.62),
+                y1: inspection.videoTabNeedsScrollY,
+                x2: Math.round(selectedDevice.width * 0.24),
+                y2: inspection.videoTabNeedsScrollY,
+                durationMs: 260,
+              });
+              await sleepCancellable(0.9, '正在露出完整「视频」标签…');
+              continue;
+            }
+
+            // Evaluate every detected card on screen & record intercepted ads / excluded notes into real telemetry
+            const evaluation = evaluateFeedCards(
+              inspection.cards,
+              cfg,
+              mode,
+              visitedTitlesRef.current
+            );
+            let newlySkippedAds = 0;
+            for (const skip of evaluation.skipped) {
+              if (skip.kind !== 'ad' && skip.kind !== 'excluded') continue;
+              if (recordedSkippedTitlesRef.current.has(skip.card.title)) continue;
+              recordedSkippedTitlesRef.current.add(skip.card.title);
+              if (skip.kind === 'ad') newlySkippedAds += 1;
+              onRecordRealEvent({
+                kind: 'skipped_note',
+                noteTitle: skip.card.title,
+                noteType: skip.card.type,
+                matchedKeyword: skip.card.matchedKeyword,
+                isAdOrLive: skip.kind === 'ad',
+                skipReason: skip.reason,
+              });
+            }
+            if (newlySkippedAds > 0) {
+              setMetrics((m) => ({ ...m, skippedAds: m.skippedAds + newlySkippedAds }));
+              pushRealLog('amber', `瀑布流自动拦截 ${newlySkippedAds} 条广告/带货/直播卡片（未点入）`);
             }
 
             const picked = chooseNextFeedCard(
@@ -1507,12 +2303,39 @@ export function RealDeviceAdbPanel({
 
             if (picked) {
               feedSwipesSinceSearchRef.current = 0;
+              stuckFeedCountRef.current = 0;
+              lastFeedFingerprintRef.current = '';
               setPhaseLabel(
                 `打开真实${picked.type === 'video' ? '视频' : '图文'}：「${picked.title.slice(0, 14)}」`
               );
               const ok = await handleTapDetectedCard(picked);
               if (!ok) break;
               await sleepCancellable(2.0, '正在打开笔记详情页…');
+              continue;
+            }
+
+            // ANTI-STALL GUARD: detect frozen/bottom-of-feed viewport fingerprint and rotate keyword immediately
+            const currentFp = inspection.viewportFingerprint ?? '';
+            const stuckState = detectFeedStuck(
+              lastFeedFingerprintRef.current,
+              currentFp,
+              stuckFeedCountRef.current,
+              2
+            );
+            lastFeedFingerprintRef.current = currentFp;
+            stuckFeedCountRef.current = stuckState.nextCount;
+
+            if (stuckState.isStuck && authScopesRef.current.search) {
+              stuckFeedCountRef.current = 0;
+              lastFeedFingerprintRef.current = '';
+              feedSwipesSinceSearchRef.current = 0;
+              const kw = pickActiveKeyword(cfg, keywordCursorRef.current++);
+              onRecordRealEvent({ kind: 'drift_recovery' });
+              setPhaseLabel(`检测到列表已滑到底/画面停滞，自动切换词「${kw}」…`);
+              pushRealLog('amber', `检测到瀑布流连续 2 次滑动无变化，已自动切换赛道词「${kw}」防止空滑`);
+              onPushAuditLog('恢复', 'recovery', `[真机ADB] 检测到列表触底停滞，自动切换搜索「${kw}」`);
+              await handleSearchKeywordOnPhone(kw);
+              await sleepCancellable(2.4, `重新加载「${kw}」真实笔记流…`);
               continue;
             }
 
@@ -1527,13 +2350,17 @@ export function RealDeviceAdbPanel({
             }
 
             // No eligible new card on screen -> swipe feed or rotate niche keyword search
+            // In pure video/image modes, allow more swipes (6) before rotating keyword so we don't prematurely reset search!
             feedSwipesSinceSearchRef.current += 1;
+            const rotateAfterSwipes = mode === 'smart_mixed' ? 4 : 6;
             if (
               autoSearchRef.current &&
               authScopesRef.current.search &&
-              feedSwipesSinceSearchRef.current >= 3
+              feedSwipesSinceSearchRef.current >= rotateAfterSwipes
             ) {
               feedSwipesSinceSearchRef.current = 0;
+              stuckFeedCountRef.current = 0;
+              lastFeedFingerprintRef.current = '';
               const kw = pickActiveKeyword(cfg, keywordCursorRef.current++);
               setPhaseLabel(`切换垂直赛道词搜索：「${kw}」`);
               await handleSearchKeywordOnPhone(kw);
@@ -1542,11 +2369,13 @@ export function RealDeviceAdbPanel({
             }
 
             setPhaseLabel(
-              mode === 'image_notes'
-                ? '当前屏无未读图文，上滑寻找图文笔记…'
-                : mode === 'video_stream'
-                  ? '当前屏无未看视频，上滑寻找视频笔记…'
-                  : '当前屏已浏览完毕，上滑加载新笔记…'
+              cfg.strictKeywordMatch
+                ? '严格模式：当前屏无命中词笔记，上滑继续筛选…'
+                : mode === 'image_notes'
+                  ? '当前屏无未读图文，上滑寻找图文笔记…'
+                  : mode === 'video_stream'
+                    ? '当前屏无未看视频，上滑寻找视频笔记…'
+                    : '当前屏已浏览完毕，上滑加载新笔记…'
             );
             const swiped = await handleRealSwipeOnce();
             if (!swiped) break;
@@ -1555,14 +2384,29 @@ export function RealDeviceAdbPanel({
           }
         }
 
-        // CASE B: Only runs when /api/inspect itself failed/returned 404 (ancient bridge).
-        // Never blind-swipe horizontally here (prevents drifting into author profile or search 用户 tab!).
-        const fallbackSec = computePlannedWatchSeconds(cfg, mode !== 'image_notes', seedRef.current++);
-        if (!(await sleepCancellable(fallbackSec, `页面识别重试中 · 安全停留 ${fallbackSec.toFixed(1)}s`))) {
+        // CASE B: Fail-Closed Circuit Breaker when /api/inspect itself failed!
+        // Enterprise SRE rule: NEVER blind-swipe when screen perception is unavailable!
+        inspectFailCountRef.current += 1;
+        const failCount = inspectFailCountRef.current;
+        if (failCount >= 4) {
+          runnerActiveRef.current = false;
+          setRealRunnerActive(false);
+          setPhaseLabel('页面节点识别连续失败，已触发防盲操熔断暂停');
+          pushRealLog(
+            'crimson',
+            '页面节点识别连续失败 4 次（可能是 USB 线松动、桥接离线或无障碍超时），已触发 Fail-Closed 熔断暂停，绝不盲滑'
+          );
+          onPushAuditLog('异常', 'exception', '[真机ADB] 页面节点识别连续 4 次失败，已触发防盲操熔断暂停');
+          onRaiseRealAlert?.(
+            '真机页面识别中断 · 已熔断防盲操',
+            '连续 4 次无法读取手机页面节点（已禁止盲目滑动以防误触）。请检查 USB 连接与本机桥接服务后重试。',
+            'high'
+          );
           break;
         }
-        const ok = await handleRealSwipeOnce();
-        if (!ok) break;
+        if (!(await sleepCancellable(2.5, `页面节点识别重试中 (${failCount}/3) · 禁止盲滑…`))) {
+          break;
+        }
       }
     };
 
@@ -1579,6 +2423,7 @@ export function RealDeviceAdbPanel({
     inspectRealScreen,
     enterUserTakeover,
     sendBridgePost,
+    sendSafeTap,
     sleepCancellable,
     handleRealKey,
     handleRealSwipeOnce,
@@ -1981,6 +2826,44 @@ export function RealDeviceAdbPanel({
               </div>
             )}
 
+            {lockedStandbyInfo && (
+              <div
+                data-testid="locked-standby-banner"
+                className="rounded-[14px] bg-[#EEF3F7] border border-[#C6D5E2] p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-[#17232E]"
+              >
+                <div className="space-y-0.5">
+                  <div className="font-bold text-[#17232E] inline-flex items-center gap-1.5">
+                    <Lock className="h-4 w-4 text-[#1E7A6B]" aria-hidden="true" />
+                    <span>手机已息屏/锁屏 · 已安全暂停（解锁亮屏后将自动恢复）</span>
+                  </div>
+                  <div className="text-[11px] text-[#4B5B67]">
+                    {lockedStandbyInfo.reason}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void resumeFromLockStandby()}
+                    className="h-8 px-3 rounded-[9px] bg-[#1E7A6B] hover:bg-[#176457] text-white text-xs font-semibold"
+                  >
+                    已解锁 · 立即恢复
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      lockedStandbyRef.current = false;
+                      setLockedStandbyInfo(null);
+                      setPhaseLabel('已手动取消锁屏自动恢复');
+                      pushRealLog('neutral', '已取消锁屏自动恢复并彻底停止任务');
+                    }}
+                    className="h-8 px-3 rounded-[9px] bg-white border border-[#C6D5E2] text-[#4B5B67] hover:text-[#17232E] text-xs font-semibold"
+                  >
+                    彻底停止
+                  </button>
+                </div>
+              </div>
+            )}
+
             {commandDiagnosis && (
               <div
                 data-testid="adb-diagnosis-box"
@@ -2026,15 +2909,25 @@ export function RealDeviceAdbPanel({
 
             {/* Workflow Mode Selector (Video + Image Note + Search) */}
             <div className="pt-3 border-t border-[#EEF1EE] space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-bold text-[#17232E]">真机浏览模式（同步赛道与节奏配置）</span>
-                <div className="flex items-center gap-2 text-xs text-[#4B5B67]">
-                  <span>自动轮换赛道搜索词</span>
-                  <TideSwitch
-                    checked={autoSearchRotation}
-                    label="自动轮换垂直赛道关键词搜索"
-                    onChange={setAutoSearchRotation}
-                  />
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <span className="text-xs font-bold text-[#17232E]">真机浏览模式（同步赛道与精准过滤）</span>
+                <div className="flex flex-wrap items-center gap-4 text-xs text-[#4B5B67]">
+                  <div className="flex items-center gap-2">
+                    <span>严格仅看命中词</span>
+                    <TideSwitch
+                      checked={Boolean(config.strictKeywordMatch)}
+                      label="严格仅看命中赛道关键词的笔记"
+                      onChange={(v) => onChangeConfig({ strictKeywordMatch: v })}
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span>自动轮换搜索词</span>
+                    <TideSwitch
+                      checked={autoSearchRotation}
+                      label="自动轮换垂直赛道关键词搜索"
+                      onChange={setAutoSearchRotation}
+                    />
+                  </div>
                 </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -2150,6 +3043,8 @@ export function RealDeviceAdbPanel({
                           runnerActiveRef.current = false;
                           setRealRunnerActive(false);
                           setTakeoverInfo(null);
+                          lockedStandbyRef.current = false;
+                          setLockedStandbyInfo(null);
                           setPhaseLabel('已手动暂停');
                           pushRealLog('amber', '已暂停真机智能任务');
                         }}
@@ -2173,7 +3068,14 @@ export function RealDeviceAdbPanel({
                       onClick={() => {
                         setCommandDiagnosis(null);
                         setTakeoverInfo(null);
+                        lockedStandbyRef.current = false;
+                        setLockedStandbyInfo(null);
                         unknownRecoveryCountRef.current = 0;
+                        authorProfileRecoveryCountRef.current = 0;
+                        justExitedAuthorProfileRef.current = false;
+                        inspectFailCountRef.current = 0;
+                        networkRetryCountRef.current = 0;
+                        watchdogHistoryRef.current = [];
                         setRealRunnerActive(true);
                         pushRealLog(
                           'teal',
@@ -2183,7 +3085,7 @@ export function RealDeviceAdbPanel({
                       className="h-10 px-4 rounded-[11px] bg-[#1E7A6B] hover:bg-[#176457] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
                     >
                       <Play className="h-3.5 w-3.5 fill-white" aria-hidden="true" />
-                      {takeoverInfo ? '结束接管并继续' : '开始真机智能任务'}
+                      {takeoverInfo ? '结束接管并继续' : lockedStandbyInfo ? '立即恢复巡航' : '开始真机智能任务'}
                     </button>
                   )}
 
@@ -2193,6 +3095,8 @@ export function RealDeviceAdbPanel({
                       runnerActiveRef.current = false;
                       setRealRunnerActive(false);
                       setTakeoverInfo(null);
+                      lockedStandbyRef.current = false;
+                      setLockedStandbyInfo(null);
                       setPhaseLabel('已触发真机熔断');
                       void handleRealKey('HOME');
                       pushRealLog('crimson', '已触发真机熔断：立即停止并返回手机桌面');
@@ -2269,6 +3173,23 @@ export function RealDeviceAdbPanel({
                       实时同步「赛道与词库」({config.keywords.length} 词)
                     </span>
                   </div>
+                  {activeSearchKeyword && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-[#E8F4F1] border border-[#C8E4DD] px-2.5 py-1.5 text-[11px] text-[#145C50]">
+                      <span>
+                        已锁定搜索锚点：<strong>「{activeSearchKeyword}」</strong>（退出作者主页或误返首页推荐将自动重定位回来）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAnchoredKeyword('');
+                          pushRealLog('neutral', '已清除搜索词锚点，允许自由浏览首页推荐流');
+                        }}
+                        className="px-2 py-0.5 rounded-[6px] bg-white border border-[#BBDCD3] text-[#145C50] font-semibold hover:bg-[#F4FAF8]"
+                      >
+                        清除锚定
+                      </button>
+                    </div>
+                  )}
                   <div className="flex flex-wrap gap-1.5">
                     {[...config.keywords]
                       .sort((a, b) => {
@@ -2373,7 +3294,14 @@ export function RealDeviceAdbPanel({
                                 </span>
                               )}
                               {card.isAdOrLive && (
-                                <span className="text-[#D7263D] font-medium">广告/直播</span>
+                                <span className="text-[#D7263D] font-medium">
+                                  {card.adReason || '广告/直播'}
+                                </span>
+                              )}
+                              {!card.isAdOrLive && card.excludedReason && (
+                                <span className="text-[#B4690E] font-medium">
+                                  排除词「{card.excludedReason}」
+                                </span>
                               )}
                             </div>
                             <div className="text-[11px] text-[#17232E] truncate font-medium">

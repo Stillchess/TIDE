@@ -1,11 +1,7 @@
 import {
   Home,
-  Compass,
-  Gauge,
-  ShieldAlert,
-  PlayCircle,
+  SlidersHorizontal,
   FileText,
-  Bell,
   Smartphone,
   MonitorSmartphone,
   X,
@@ -26,16 +22,19 @@ interface SidebarProps {
 }
 
 const DESKTOP_NAV: { id: TideNavTab; label: string; icon: typeof Home }[] = [
-  { id: 'overview', label: '今日概览', icon: Home },
-  { id: 'simulator', label: '真机测试', icon: MonitorSmartphone },
-  { id: 'niche', label: '赛道与词库', icon: Compass },
-  { id: 'pace', label: '节奏与上限', icon: Gauge },
-  { id: 'interact', label: '互动授权', icon: ShieldAlert },
-  { id: 'live', label: '运行与悬浮窗', icon: PlayCircle },
-  { id: 'logs', label: '审计日志', icon: FileText },
-  { id: 'alerts', label: '告警与权限', icon: Bell },
-  { id: 'devices', label: '设备与合规', icon: Smartphone },
+  { id: 'simulator', label: '真机实控', icon: MonitorSmartphone },
+  { id: 'overview', label: '浏览复盘', icon: Home },
+  { id: 'strategy', label: '策略配置', icon: SlidersHorizontal },
+  { id: 'logs', label: '日志与告警', icon: FileText },
+  { id: 'devices', label: '设备与导出', icon: Smartphone },
 ];
+
+function resolvePrimaryTab(tab: TideNavTab): TideNavTab {
+  if (tab === 'live') return 'simulator';
+  if (tab === 'niche' || tab === 'pace' || tab === 'interact') return 'strategy';
+  if (tab === 'alerts') return 'logs';
+  return tab;
+}
 
 export function Sidebar({
   activeTab,
@@ -48,9 +47,11 @@ export function Sidebar({
   mobileDrawerOpen,
   onCloseMobileDrawer,
 }: SidebarProps) {
+  const primaryActive = resolvePrimaryTab(activeTab);
+
   const darkRail = (
     <div className="flex h-full flex-col bg-[#17232E] text-white px-4 py-6 select-none">
-      {/* Brand header matching W1 */}
+      {/* Brand header */}
       <div className="flex items-center justify-between px-2 pb-6">
         <div className="flex items-center gap-2.5">
           <TideLogoMark size={30} />
@@ -68,15 +69,13 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* Navigation */}
-      <nav aria-label="主导航" className="flex-1 space-y-0.5 overflow-y-auto tide-scroll">
+      {/* Streamlined 5-Core-Workspace Navigation */}
+      <nav aria-label="主导航" className="flex-1 space-y-1 overflow-y-auto tide-scroll">
         {DESKTOP_NAV.map((item) => {
           const Icon = item.icon;
-          const isActive = activeTab === item.id;
-          const badge =
-            item.id === 'alerts' && pendingAlertCount + ungrantedPermCount > 0
-              ? pendingAlertCount
-              : null;
+          const isActive = primaryActive === item.id;
+          const alertCount =
+            item.id === 'logs' && pendingAlertCount > 0 ? pendingAlertCount : null;
 
           return (
             <button
@@ -87,7 +86,7 @@ export function Sidebar({
                 onCloseMobileDrawer();
               }}
               aria-current={isActive ? 'page' : undefined}
-              className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-[10px] text-[13px] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5ED9BF]/60 ${
+              className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-[10px] text-[13.5px] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5ED9BF]/60 ${
                 isActive
                   ? 'bg-white/12 text-white font-semibold'
                   : 'text-white/65 hover:bg-white/[0.06] hover:text-white font-normal'
@@ -106,20 +105,20 @@ export function Sidebar({
                   {connectedDeviceLabel ? '已连机' : 'ADB'}
                 </span>
               )}
-              {badge !== null && badge > 0 && (
+              {alertCount !== null && (
                 <span className="font-mono text-[11px] tabular-nums text-[#F08A97] font-semibold">
-                  {badge}
+                  {alertCount}
                 </span>
               )}
-              {item.id === 'interact' && !authScopes.interact && (
-                <span className="text-[10px] text-white/40">锁定</span>
+              {item.id === 'logs' && alertCount === null && ungrantedPermCount > 0 && (
+                <span className="text-[10px] text-white/40">待检</span>
               )}
             </button>
           );
         })}
       </nav>
 
-      {/* Bottom Auth Dossier Card (exact W1 .w-auth) */}
+      {/* Bottom Self-Use Mode Card */}
       <button
         type="button"
         onClick={() => {
@@ -129,31 +128,19 @@ export function Sidebar({
         className="mt-4 w-full text-left border border-white/15 hover:border-white/30 bg-white/[0.03] hover:bg-white/[0.06] rounded-[14px] p-3 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5ED9BF]/60"
       >
         <div className="flex items-center justify-between">
-          <span className="text-xs font-bold text-[#5ED9BF]">授权有效</span>
+          <span className="text-xs font-bold text-[#5ED9BF]">个人自用模式</span>
           <span className="text-[11px] text-white/45">查看 ›</span>
         </div>
-        <div className="mt-1.5 font-mono text-[11px] leading-relaxed text-white/60 tabular-nums">
-          <div>{authScopes.authCode}</div>
+        <div className="mt-1.5 text-[11px] leading-relaxed text-white/60">
+          <div>非商用 · 本机直连</div>
           <div>
             观看 · 搜索 · {authScopes.interact ? '含互动' : '无互动'}
           </div>
-          <div>至 2027-05-31</div>
+          <div>不限时长</div>
         </div>
       </button>
     </div>
   );
-
-  // Mobile 5-tab bottom navigation including Real-Device Simulator
-  const mobilePrimaryTab =
-    activeTab === 'simulator'
-      ? 'simulator'
-      : activeTab === 'logs'
-        ? 'logs'
-        : activeTab === 'alerts'
-          ? 'alerts'
-          : activeTab === 'devices'
-            ? 'devices'
-            : 'overview';
 
   return (
     <>
@@ -177,20 +164,20 @@ export function Sidebar({
         </div>
       )}
 
-      {/* Mobile Bottom 5-Tab Bar (compact <= 15% viewport height) */}
+      {/* Mobile Bottom 5-Tab Bar matching the 5 core workspaces */}
       <nav
         aria-label="移动端快捷导航"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-[62px] bg-white/95 backdrop-blur-xs border-t border-[#E3E7E3] grid grid-cols-5 items-center px-1"
       >
         {[
-          { id: 'overview' as TideNavTab, label: '首页', icon: Home },
-          { id: 'simulator' as TideNavTab, label: '真机', icon: MonitorSmartphone },
+          { id: 'simulator' as TideNavTab, label: '实控', icon: MonitorSmartphone },
+          { id: 'overview' as TideNavTab, label: '复盘', icon: Home },
+          { id: 'strategy' as TideNavTab, label: '策略', icon: SlidersHorizontal },
           { id: 'logs' as TideNavTab, label: '日志', icon: FileText },
-          { id: 'alerts' as TideNavTab, label: '告警', icon: Bell },
-          { id: 'devices' as TideNavTab, label: '我的', icon: Smartphone },
+          { id: 'devices' as TideNavTab, label: '设备', icon: Smartphone },
         ].map((item) => {
           const Icon = item.icon;
-          const active = mobilePrimaryTab === item.id;
+          const active = primaryActive === item.id;
           return (
             <button
               key={item.id}

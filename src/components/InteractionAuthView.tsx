@@ -40,25 +40,25 @@ export function InteractionAuthView({
       <div className="flex items-center justify-between gap-3">
         <div>
           <h1 className="font-serif text-2xl font-bold tracking-[0.03em] text-[#17232E]">
-            互动动作
+            互动控制
           </h1>
           <p className="mt-1 text-xs text-[#8B99A2]">
-            高风险互动单独隔离配置，需补充书面授权后才允许解锁概率与每日上限
+            点赞、收藏、评论、关注默认处于安全锁定状态，按需手动解锁后即可调节概率与上限
           </p>
         </div>
         <SemanticStatus tone={locked ? 'amber' : 'teal'}>
-          {locked ? '高风险 · 已锁定' : '已单独授权'}
+          {locked ? '安全锁定 · 仅观看' : '已解锁互动'}
         </SemanticStatus>
       </div>
 
-      {/* Compliance Banner (exact S5 .banner.warn / .banner.ok) */}
+      {/* Safety Lock Banner */}
       {locked ? (
         <div className="rounded-[16px] bg-[#FAF0DE] border border-[#EED9B4] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-[#7A4A0A]">
           <div className="flex items-start gap-3">
             <Lock className="h-4 w-4 mt-0.5 shrink-0" aria-hidden="true" />
             <div className="text-xs leading-relaxed">
-              <strong className="block text-[13px] mb-0.5">当前授权不含互动动作</strong>
-              以下开关已默认锁定。如需开启点赞、收藏等互动，请补充书面授权并完成备案确认。
+              <strong className="block text-[13px] mb-0.5">当前已锁定互动动作（仅观看与搜索）</strong>
+              以下开关默认关闭以防误触。如需开启点赞、收藏等互动，可手动解锁后自由配置。
             </div>
           </div>
           <button
@@ -66,7 +66,7 @@ export function InteractionAuthView({
             onClick={() => onToggleInteractAuthorization(true)}
             className="h-9 px-4 rounded-[10px] bg-[#17232E] text-white text-xs font-semibold hover:bg-[#243442] transition-colors whitespace-nowrap shrink-0"
           >
-            补充授权并解锁
+            解锁互动开关
           </button>
         </div>
       ) : (
@@ -74,8 +74,8 @@ export function InteractionAuthView({
           <div className="flex items-start gap-3">
             <ShieldCheck className="h-4 w-4 mt-0.5 shrink-0" aria-hidden="true" />
             <div className="text-xs leading-relaxed">
-              <strong className="block text-[13px] mb-0.5">已解锁互动授权（备案号 {authScopes.authCode}）</strong>
-              所有互动行为仍受单日上限与冷却护栏限制，并强制写入本地审计日志。
+              <strong className="block text-[13px] mb-0.5">已解锁本机互动控制（个人自用）</strong>
+              互动行为仍受下方概率、冷却与每日上限保护，并记录在本地运行日志中。
             </div>
           </div>
           <button
@@ -83,7 +83,7 @@ export function InteractionAuthView({
             onClick={() => onToggleInteractAuthorization(false)}
             className="h-9 px-4 rounded-[10px] bg-white border border-[#1E7A6B]/30 text-[#135A4E] text-xs font-semibold hover:bg-[#F4F5F2] transition-colors whitespace-nowrap shrink-0"
           >
-            收回授权并锁定
+            重新锁定互动
           </button>
         </div>
       )}
@@ -184,7 +184,7 @@ export function InteractionAuthView({
       </section>
 
       <p className="text-center text-[11px] text-[#8B99A2]">
-        互动是最容易触发平台风控的动作 · 开启前需单独授权并严格设置单日上限
+        互动动作较容易触发平台风控 · 建议按需解锁并保持较低概率与每日上限
       </p>
     </div>
   );

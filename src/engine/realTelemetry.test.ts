@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createEmptyTelemetry,
+  formatWatchedNotesCsv,
+  getKeywordHitStats,
   getLast7DaysReport,
+  getPrecisionSummary,
   getTodaySummary,
   recordRealAction,
 } from './realTelemetry.ts';
@@ -80,3 +83,81 @@ test('recordRealAction accurately aggregates video, image_note, swipe, photo_fli
   assert.equal(report.points[6].isToday, true);
   assert.ok(report.points[6].hours > 0);
 });
+
+test('precision telemetry tracks skipped ads, excluded notes, drift recoveries, keyword stats, and CSV export', () => {
+  const now = new Date('2026-12-24T16:00:00');
+  let state = createEmptyTelemetry();
+
+  state = recordRealAction(
+    state,
+    {
+      kind: 'video',
+      dwellSec: 20,
+      noteTitle: '家居收纳神仙好物分享',
+      matchedKeyword: '家居收纳',
+      timestamp: '16:00:10',
+    },
+    now
+  );
+  state = recordRealAction(
+    state,
+    {
+      kind: 'image_note',
+      dwellSec: 12,
+      photosFlipped: 4,
+      noteTitle: '周末随手拍日常记录',
+      matchedKeyword: null,
+      timestamp: '16:01:05',
+    },
+    now
+  );
+  state = recordRealAction(
+    state,
+    {
+      kind: 'skipped_note',
+      noteTitle: '旗舰店限时特价大促',
+      noteType: 'image',
+      isAdOrLive: true,
+      skipReason: '广告/推广/带货卡',
+      timestamp: '16:01:20',
+    },
+    now
+  );
+  state = recordRealAction(
+    state,
+    {
+      kind: 'skipped_note',
+      noteTitle: '某品牌收纳盒避雷分享',
+      noteType: 'image',
+      isAdOrLive: false,
+      skipReason: '命中排除词「避雷」',
+      timestamp: '16:01:25',
+    },
+    now
+  );
+  state = recordRealAction(state, { kind: 'drift_recovery' }, now);
+  state = recordRealAction(state, { kind: 'popup_closed' }, now);
+
+  const precision = getPrecisionSummary(state, now);
+  assert.equal(precision.viewedTotal, 2);
+  assert.equal(precision.keywordHitCount, 1);
+  assert.equal(precision.keywordHitRatePct, 50);
+  assert.equal(precision.skippedTotal, 2);
+  assert.equal(precision.adsSkipped, 1);
+  assert.equal(precision.excludedSkipped, 1);
+  assert.equal(precision.driftRecoveries, 1);
+  assert.equal(precision.popupsClosed, 1);
+
+  const kwStats = getKeywordHitStats(state, ['家居收纳', '衣柜整理']);
+  assert.equal(kwStats[0].word, '家居收纳');
+  assert.equal(kwStats[0].viewedCount, 1);
+  assert.equal(kwStats[0].avgDwellSec, 20);
+  assert.equal(kwStats[1].word, '衣柜整理');
+  assert.equal(kwStats[1].viewedCount, 0);
+
+  const csv = formatWatchedNotesCsv(state.recentNotes);
+  assert.ok(csv.includes('时间,状态,类型,标题,命中关键词,停留秒数,翻图页数,跳过原因'));
+  assert.ok(csv.includes('广告/推广/带货卡'));
+  assert.ok(csv.includes('家居收纳神仙好物分享'));
+});
+

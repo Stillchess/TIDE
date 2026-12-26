@@ -9,7 +9,7 @@ export function generateAutoXScript(config: TideConfig, authScopes: AuthScopes):
   const allowCollect = authScopes.interact && config.interactions.collect.enabled;
 
   return `// 潮汐 (TIDE) · 小红书观看自动化脚本 (AutoX.js / AutoJs6)
-// 备案编号: ${authScopes.authCode} · 账号: ${config.accountHandle} · 赛道: ${config.niche}
+// 模式: 个人自用 · 账号: ${config.accountHandle} · 赛道: ${config.niche}
 
 const CONFIG = {
   niche: ${JSON.stringify(config.niche)},
@@ -32,7 +32,7 @@ const CONFIG = {
 
 auto.waitFor();
 console.show();
-log("[潮汐] 任务启动 | 备案: ${authScopes.authCode} | 上限: " + CONFIG.dailyMaxSwipes + " 次");
+log("[潮汐] 任务启动 | 个人自用模式 | 滑动上限: " + (CONFIG.dailyMaxSwipes > 0 ? CONFIG.dailyMaxSwipes + " 次" : "不限"));
 
 function rand(min, max) {
   return min + Math.random() * (max - min);
@@ -57,7 +57,7 @@ function dismissPopups() {
   if (skipBtn) { skipBtn.click(); log("[恢复] 自动跳过版本更新弹窗"); }
 }
 
-for (let i = 1; i <= CONFIG.dailyMaxSwipes; i++) {
+for (let i = 1; CONFIG.dailyMaxSwipes <= 0 || i <= CONFIG.dailyMaxSwipes; i++) {
   dismissPopups();
   const dwell = Math.round(rand(CONFIG.minDwellSec, CONFIG.maxDwellSec) * 10) / 10;
   log("[停留] 第 " + i + " 条 · 计划停留 " + dwell + " 秒");
@@ -86,7 +86,7 @@ export function generatePythonScript(config: TideConfig, authScopes: AuthScopes)
   const allowLike = authScopes.interact && config.interactions.like.enabled;
 
   return `# 潮汐 (TIDE) · 小红书观看自动化脚本 (Python + uiautomator2)
-# 备案编号: ${authScopes.authCode} · 账号: ${config.accountHandle} · 赛道: ${config.niche}
+# 模式: 个人自用 · 账号: ${config.accountHandle} · 赛道: ${config.niche}
 
 import random
 import time
@@ -121,15 +121,18 @@ def human_swipe_up(d: u2.Device) -> int:
 
 def main():
     d = u2.connect()
-    print(f"[潮汐] 已连接 {d.serial} | 备案 ${authScopes.authCode}")
+    print(f"[潮汐] 已连接 {d.serial} | 个人自用模式")
 
-    for idx in range(1, CONFIG["daily_max_swipes"] + 1):
+    idx = 0
+    while CONFIG["daily_max_swipes"] <= 0 or idx < CONFIG["daily_max_swipes"]:
+        idx += 1
         if d(text="我知道了").exists:
             d(text="我知道了").click()
             print("[恢复] 已自动关闭青少年模式弹窗")
 
         dwell = round(random.uniform(CONFIG["min_dwell_sec"], CONFIG["max_dwell_sec"]), 1)
-        print(f"[{idx}/{CONFIG['daily_max_swipes']}] 停留 {dwell}s")
+        cap_label = str(CONFIG["daily_max_swipes"]) if CONFIG["daily_max_swipes"] > 0 else "不限"
+        print(f"[{idx}/{cap_label}] 停留 {dwell}s")
         time.sleep(dwell)
 
         if CONFIG["interactions_authorized"] and CONFIG["like_enabled"]:

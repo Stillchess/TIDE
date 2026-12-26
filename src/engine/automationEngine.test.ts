@@ -37,10 +37,15 @@ test('detectPacePreset identifies standard, gentle, active, and custom configs',
   );
 });
 
-test('computeQuotaStats and time formatters return accurate tabular readouts', () => {
+test('computeQuotaStats and time formatters return accurate tabular readouts including unlimited mode', () => {
   const quota = computeQuotaStats(134, 4); // 2h14m of 4h (240m)
   assert.equal(quota.usedPercent, 56);
   assert.equal(quota.remainingMin, 106);
+  assert.equal(quota.isUnlimited, false);
+
+  const unlimited = computeQuotaStats(134, 0);
+  assert.equal(unlimited.isUnlimited, true);
+  assert.equal(unlimited.usedPercent, 0);
 
   assert.equal(formatHoursMins(134).label, '2h14m');
   assert.equal(formatHoursMins(106).label, '1h46m');
@@ -91,9 +96,11 @@ test('filterAuditLogs and formatAuditLogsCsv work cleanly', () => {
   assert.ok(csv.includes('青少年模式提示'));
 });
 
-test('script generators embed Tide config and compliance lock state', () => {
+test('script generators embed Tide config and self-use lock state', () => {
   const js = generateAutoXScript(DEFAULT_TIDE_CONFIG, DEFAULT_AUTH_SCOPES);
-  assert.ok(js.includes('AUTH-2026-1201'));
+  assert.ok(js.includes('个人自用'));
+  assert.ok(!js.includes('AUTH-2026-1201'));
+  assert.ok(js.includes('dailyMaxHours: 0'));
   assert.ok(js.includes('interactionsAuthorized: false'));
   assert.ok(js.includes('swipeDurationMs: 480'));
 

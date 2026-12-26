@@ -732,14 +732,14 @@ const server = http.createServer(async (req, res) => {
         console.log(\`[潮汐真机桥接 v1.4] 收到连接检测 -> 在线真机 \${onlineCount} 台 (总计 \${devices.length}\${summary ? ': ' + summary : ''})\`);
         return sendJson(req, res, 200, {
           ok: true,
-          bridgeVersion: '1.4.0',
+          bridgeVersion: '1.4.2',
           adbAvailable: true,
           devices,
         });
       } catch (err) {
         return sendJson(req, res, 200, {
           ok: false,
-          bridgeVersion: '1.4.0',
+          bridgeVersion: '1.4.2',
           adbAvailable: false,
           devices: [],
           error: '未检测到 adb 命令，请先安装 Android Platform Tools 并加入 PATH：' + err.message,
@@ -768,6 +768,57 @@ const server = http.createServer(async (req, res) => {
       return sendJson(req, res, 200, { ok: true });
     }
 
+    async function getHardwareScreenState(serial) {
+      let screenOff = false;
+      let keyguardLocked = false;
+      let imeVisible = false;
+      const [powerRes, policyRes, imeRes] = await Promise.all([
+        runAdb(['-s', serial, 'shell', 'dumpsys', 'power'], false, 2000).catch(() => ''),
+        runAdb(['-s', serial, 'shell', 'dumpsys', 'window', 'policy'], false, 2000).catch(() => ''),
+        runAdb(['-s', serial, 'shell', 'dumpsys', 'input_method'], false, 2000).catch(() => ''),
+      ]);
+      if (
+        /mWakefulness=(?:Asleep|Dozing|Dreaming)/i.test(powerRes) ||
+        /Display Power:\s*state=(?:OFF|DOZE|DOZE_SUSPEND)/i.test(powerRes) ||
+        /mInteractive=false/i.test(powerRes)
+      ) {
+        screenOff = true;
+      }
+      if (
+        /isStatusBarKeyguard=true/i.test(policyRes) ||
+        /mShowingLockscreen=true/i.test(policyRes) ||
+        /mKeyguardShowing=true/i.test(policyRes) ||
+        /mInputRestricted=true/i.test(policyRes) ||
+        /KeyguardServiceDelegate[\s\S]{0,220}showing=true/i.test(policyRes)
+      ) {
+        keyguardLocked = true;
+      }
+      if (/mInputShown=true|mIsInputViewShown=true/i.test(imeRes)) {
+        imeVisible = true;
+      }
+      return { screenOff, keyguardLocked, imeVisible };
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/device-state') {
+      const serial = url.searchParams.get('serial') || '';
+      assertValidSerial(serial);
+      ensureTouchWatcher(serial);
+      const touchTs = lastHumanTouchAt.get(serial) || 0;
+      const touchDetected = Boolean(humanTakeoverActive.get(serial));
+      const msSinceHumanTouch = touchTs > 0 ? Math.max(0, Date.now() - touchTs) : null;
+      const hw = await getHardwareScreenState(serial);
+      return sendJson(req, res, 200, {
+        ok: true,
+        bridgeVersion: '1.4.2',
+        screenOff: hw.screenOff,
+        keyguardLocked: hw.keyguardLocked,
+        imeVisible: hw.imeVisible,
+        humanTouchDetected: touchDetected,
+        lastHumanTouchAt: touchTs,
+        msSinceHumanTouch,
+      });
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/inspect') {
       const serial = url.searchParams.get('serial') || '';
       assertValidSerial(serial);
@@ -776,6 +827,39 @@ const server = http.createServer(async (req, res) => {
       const touchTs = lastHumanTouchAt.get(serial) || 0;
       const touchDetected = Boolean(humanTakeoverActive.get(serial));
       const msSinceHumanTouch = touchTs > 0 ? Math.max(0, Date.now() - touchTs) : null;
+
+      // Fast hardware screen-off / keyguard / IME check (~60ms): immediately return without slow 6s uiautomator dump!
+      const hw = await getHardwareScreenState(serial);
+      if (hw.screenOff || hw.keyguardLocked) {
+        return sendJson(req, res, 200, {
+          ok: true,
+          bridgeVersion: '1.4.2',
+          xml: '',
+          activityName: 'com.android.systemui/.keyguard',
+          idleBlocked: false,
+          screenOff: hw.screenOff,
+          keyguardLocked: hw.keyguardLocked,
+          imeVisible: false,
+          humanTouchDetected: touchDetected,
+          lastHumanTouchAt: touchTs,
+          msSinceHumanTouch,
+        });
+      }
+      if (hw.imeVisible) {
+        return sendJson(req, res, 200, {
+          ok: true,
+          bridgeVersion: '1.4.2',
+          xml: '',
+          activityName: '',
+          idleBlocked: false,
+          screenOff: false,
+          keyguardLocked: false,
+          imeVisible: true,
+          humanTouchDetected: touchDetected,
+          lastHumanTouchAt: touchTs,
+          msSinceHumanTouch,
+        });
+      }
 
       let activityName = '';
       try {
@@ -806,10 +890,13 @@ const server = http.createServer(async (req, res) => {
         const xml = await runAdb(['-s', serial, 'shell', 'cat', dumpPath], false, 4000);
         return sendJson(req, res, 200, {
           ok: true,
-          bridgeVersion: '1.4.0',
+          bridgeVersion: '1.4.2',
           xml,
           activityName,
           idleBlocked: false,
+          screenOff: false,
+          keyguardLocked: false,
+          imeVisible: false,
           humanTouchDetected: touchDetected,
           lastHumanTouchAt: touchTs,
           msSinceHumanTouch,
@@ -818,10 +905,13 @@ const server = http.createServer(async (req, res) => {
         // Android uiautomator dump fails with "could not get idle state" while a video is actively playing.
         return sendJson(req, res, 200, {
           ok: true,
-          bridgeVersion: '1.4.0',
+          bridgeVersion: '1.4.2',
           xml: '',
           activityName,
           idleBlocked: true,
+          screenOff: false,
+          keyguardLocked: false,
+          imeVisible: false,
           humanTouchDetected: touchDetected,
           lastHumanTouchAt: touchTs,
           msSinceHumanTouch,
@@ -1105,18 +1195,39 @@ class TideBridgeHandler(BaseHTTPRequestHandler):
             try:
                 return self._json(200, {
                     "ok": True,
-                    "bridgeVersion": "1.3.0-py",
+                    "bridgeVersion": "1.4.2-py",
                     "adbAvailable": True,
                     "devices": list_devices(),
                 })
             except Exception as e:
                 return self._json(200, {
                     "ok": False,
-                    "bridgeVersion": "1.3.0-py",
+                    "bridgeVersion": "1.4.2-py",
                     "adbAvailable": False,
                     "devices": [],
                     "error": str(e),
                 })
+
+        if parsed.path == "/api/device-state":
+            qs = parse_qs(parsed.query)
+            serial = (qs.get("serial") or [""])[0]
+            if not SERIAL_RE.match(serial):
+                return self._json(400, {"ok": False, "error": "Invalid serial"})
+            d = u2.connect(serial)
+            screen_off = not bool(d.info.get("screenOn", True))
+            policy_out = ""
+            ime_out = ""
+            try:
+                policy_out = d.shell("dumpsys window policy").output or ""
+            except Exception:
+                policy_out = ""
+            try:
+                ime_out = d.shell("dumpsys input_method").output or ""
+            except Exception:
+                ime_out = ""
+            keyguard_locked = bool(re.search(r"isStatusBarKeyguard=true|mShowingLockscreen=true|mKeyguardShowing=true", policy_out, re.I))
+            ime_visible = bool(re.search(r"mInputShown=true|mIsInputViewShown=true", ime_out, re.I))
+            return self._json(200, {"ok": True, "bridgeVersion": "1.4.2-py", "screenOff": screen_off, "keyguardLocked": keyguard_locked, "imeVisible": ime_visible, "humanTouchDetected": False})
 
         if parsed.path == "/api/inspect":
             qs = parse_qs(parsed.query)
@@ -1124,13 +1235,30 @@ class TideBridgeHandler(BaseHTTPRequestHandler):
             if not SERIAL_RE.match(serial):
                 return self._json(400, {"ok": False, "error": "Invalid serial"})
             d = u2.connect(serial)
+            screen_off = not bool(d.info.get("screenOn", True))
+            policy_out = ""
+            ime_out = ""
+            try:
+                policy_out = d.shell("dumpsys window policy").output or ""
+            except Exception:
+                policy_out = ""
+            try:
+                ime_out = d.shell("dumpsys input_method").output or ""
+            except Exception:
+                ime_out = ""
+            keyguard_locked = bool(re.search(r"isStatusBarKeyguard=true|mShowingLockscreen=true|mKeyguardShowing=true", policy_out, re.I))
+            ime_visible = bool(re.search(r"mInputShown=true|mIsInputViewShown=true", ime_out, re.I))
+            if screen_off or keyguard_locked:
+                return self._json(200, {"ok": True, "bridgeVersion": "1.4.2-py", "xml": "", "activityName": "com.android.systemui/.keyguard", "idleBlocked": False, "screenOff": screen_off, "keyguardLocked": keyguard_locked, "imeVisible": False})
+            if ime_visible:
+                return self._json(200, {"ok": True, "bridgeVersion": "1.4.2-py", "xml": "", "activityName": "", "idleBlocked": False, "screenOff": False, "keyguardLocked": False, "imeVisible": True})
             cur = d.app_current()
             act = f"{cur.get('package', '')}/{cur.get('activity', '')}"
             try:
                 xml = d.dump_hierarchy(compressed=False)
-                return self._json(200, {"ok": True, "bridgeVersion": "1.4.0-py", "xml": xml, "activityName": act, "idleBlocked": False})
+                return self._json(200, {"ok": True, "bridgeVersion": "1.4.2-py", "xml": xml, "activityName": act, "idleBlocked": False, "screenOff": False, "keyguardLocked": False, "imeVisible": False})
             except Exception as e:
-                return self._json(200, {"ok": True, "bridgeVersion": "1.4.0-py", "xml": "", "activityName": act, "idleBlocked": True, "dumpNote": str(e)})
+                return self._json(200, {"ok": True, "bridgeVersion": "1.4.2-py", "xml": "", "activityName": act, "idleBlocked": True, "screenOff": False, "keyguardLocked": False, "imeVisible": False, "dumpNote": str(e)})
 
         if parsed.path == "/api/screenshot":
             qs = parse_qs(parsed.query)

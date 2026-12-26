@@ -9,9 +9,15 @@ export type RealPageType =
   | 'image_note'
   | 'author_profile'
   | 'search_wrong_tab'
+  | 'wrong_bottom_tab'
   | 'ai_answer'
   | 'popup'
+  | 'share_sheet'
+  | 'input_keyboard'
+  | 'publish_editor'
   | 'ad_or_live'
+  | 'network_error'
+  | 'screen_locked'
   | 'captcha'
   | 'other_app'
   | 'unknown';
@@ -23,6 +29,7 @@ export interface ScreenNodeInfo {
   className: string;
   packageName: string;
   clickable: boolean;
+  selected?: boolean;
   bounds: [number, number, number, number];
   cx: number;
   cy: number;
@@ -34,6 +41,7 @@ export interface DetectedNoteCard {
   title: string;
   type: 'video' | 'image';
   isAdOrLive: boolean;
+  adReason?: string | null;
   matchedKeyword: string | null;
   excludedReason: string | null;
   durationSec?: number;
@@ -45,6 +53,19 @@ export interface DetectedNoteCard {
   height: number;
 }
 
+export type CardSkipKind = 'ad' | 'excluded' | 'duplicate' | 'wrong_type' | 'no_keyword';
+
+export interface EvaluatedFeedCardSkip {
+  card: DetectedNoteCard;
+  kind: CardSkipKind;
+  reason: string;
+}
+
+export interface FeedEvaluationResult {
+  eligible: DetectedNoteCard[];
+  skipped: EvaluatedFeedCardSkip[];
+}
+
 export interface VideoDurationInfo {
   currentSec?: number;
   totalSec: number;
@@ -53,14 +74,21 @@ export interface VideoDurationInfo {
 
 export type NoteScrollZone = 'carousel' | 'body_text' | 'comments';
 
+export type FeedSource = 'home_discover' | 'search_results' | 'unknown';
+
 export interface ScreenInspectionResult {
   pageType: RealPageType;
+  feedSource?: FeedSource;
+  detectedSearchQuery?: string;
   summary: string;
   foregroundPackage: string;
   popupDismissTarget?: { label: string; x: number; y: number };
   isMisclickSheet?: boolean;
   hasAiSummaryCard?: boolean;
   wrongSearchTabName?: string;
+  wrongBottomTabName?: '消息' | '我' | '市集';
+  homeTabTarget?: { x: number; y: number };
+  retryTarget?: { label: string; x: number; y: number };
   hasReachedCommentsEnd?: boolean;
   noteScrollZone?: NoteScrollZone;
   commentTotalCount?: number;
@@ -77,6 +105,7 @@ export interface ScreenInspectionResult {
   allTabTarget?: { x: number; y: number };
   imageTabTarget?: { x: number; y: number };
   videoTabTarget?: { x: number; y: number };
+  videoTabNeedsScrollY?: number;
   nodeCount: number;
 }
 
@@ -87,6 +116,17 @@ const AI_SUMMARY_TEXT_RE =
 
 const AI_SUMMARY_RES_RE =
   /ai_summary|ai_answer|ai_card|ai_search|diandian|ask_ai|llm_answer|aigc/i;
+
+const AD_COMMERCE_TEXT_RE =
+  /广告|赞助|推广|品牌合作|商业合作|好物推荐|种草推荐|商品卡|立即购买|立即抢购|领券立减|券后|已售\s*\d|¥\s*\d|去逛逛|旗舰店|买手店|橱窗|团购|下单立减/;
+
+const LIVE_TEXT_RE = /直播中|直播预告|正在直播|直播回放|点击进入直播间|连麦|送礼物|^直播$/;
+
+const AD_COMMERCE_RES_RE =
+  /ad_tag|ad_badge|ad_label|sponsor|promotion|commercial|goods_card|live_badge|live_tag|shop_card/i;
+
+export const FORBIDDEN_TAP_LABEL_RE =
+  /^(发布|发布笔记|立即支付|确认支付|确认下单|去支付|立即购买|立即抢购|开通会员|充值|打赏|送礼|发送|退出登录|注销账号|删除|清空|举报|拉黑|屏蔽作者)$/;
 
 const NAV_STOP_WORDS = new Set([
   '首页',
@@ -384,6 +424,7 @@ export function parseXmlNodes(xml: string): ScreenNodeInfo[] {
       className: extractAttr(tag, 'class'),
       packageName: extractAttr(tag, 'package'),
       clickable: extractAttr(tag, 'clickable') === 'true',
+      selected: extractAttr(tag, 'selected') === 'true',
       bounds,
       cx: Math.round((x1 + x2) / 2),
       cy: Math.round((y1 + y2) / 2),
@@ -392,6 +433,55 @@ export function parseXmlNodes(xml: string): ScreenNodeInfo[] {
     });
   }
   return nodes;
+}
+
+export interface AndroidHardwareLockState {
+  screenOff?: boolean;
+  keyguardLocked?: boolean;
+  imeVisible?: boolean;
+}
+
+/**
+ * Parses `adb shell dumpsys input_method` output to detect whether Android's soft keyboard (IME) is open.
+ */
+export function parseAndroidImeVisible(imeDump: string): boolean {
+  if (!imeDump) return false;
+  return /mInputShown=true|mIsInputViewShown=true/i.test(imeDump);
+}
+
+/**
+ * Parses `adb shell dumpsys power` and `adb shell dumpsys window policy` output into
+ * reliable hardware screen-off and Keyguard lock flags (works even on completely black AOD/sleep screens).
+ */
+export function parseAndroidHardwareLockState(
+  powerDump: string,
+  policyDump: string
+): { screenOff: boolean; keyguardLocked: boolean } {
+  const screenOff =
+    /mWakefulness=(?:Asleep|Dozing|Dreaming)/i.test(powerDump) ||
+    /Display Power:\s*state=(?:OFF|DOZE|DOZE_SUSPEND)/i.test(powerDump) ||
+    /mInteractive=false/i.test(powerDump);
+  const keyguardLocked =
+    /isStatusBarKeyguard=true/i.test(policyDump) ||
+    /mShowingLockscreen=true/i.test(policyDump) ||
+    /mKeyguardShowing=true/i.test(policyDump) ||
+    /mInputRestricted=true/i.test(policyDump) ||
+    /KeyguardServiceDelegate[\s\S]{0,220}showing=true/i.test(policyDump);
+  return { screenOff, keyguardLocked };
+}
+
+/**
+ * Returns true when a phone paused in lock-screen standby has woken up AND been unlocked
+ * so the runner can safely auto-resume.
+ */
+export function shouldAutoResumeFromLockStandby(state: {
+  screenOff?: boolean;
+  keyguardLocked?: boolean;
+  pageType?: RealPageType;
+}): boolean {
+  if (state.screenOff === true || state.keyguardLocked === true) return false;
+  if (state.pageType === 'screen_locked') return false;
+  return true;
 }
 
 /**
@@ -406,11 +496,19 @@ export function parseAndroidUiXml(
   foregroundPackageHint = '',
   activityName = '',
   idleBlocked = false,
-  expectedDetailType?: 'video' | 'image'
+  expectedDetailType?: 'video' | 'image',
+  hardwareState?: AndroidHardwareLockState
 ): ScreenInspectionResult {
   const w = Math.max(360, Math.round(screenWidth || 1080));
   const h = Math.max(640, Math.round(screenHeight || 2400));
-  const nodes = parseXmlNodes(xml);
+  const allParsedNodes = parseXmlNodes(xml);
+  // Ignore strictly offscreen ViewPager sibling pages (e.g. adjacent note detail or profile
+  // sitting at x <= 0 or x >= w in Xiaohongshu's horizontal swipe container).
+  const visibleNodes = allParsedNodes.filter((n) => {
+    const [x1, y1, x2, y2] = n.bounds;
+    return x2 > 4 && x1 < w - 4 && y2 > 4 && y1 < h - 4;
+  });
+  const nodes = visibleNodes.length > 0 ? visibleNodes : allParsedNodes;
 
   const actPkg = activityName.includes('/') ? activityName.split('/')[0] : '';
   const xhsNodesCount = nodes.filter((n) => n.packageName === XHS_PACKAGE).length;
@@ -418,6 +516,30 @@ export function parseAndroidUiXml(
     xhsNodesCount > 0
       ? XHS_PACKAGE
       : actPkg || foregroundPackageHint || nodes.find((n) => n.packageName)?.packageName || '';
+
+  // Highest-priority hardware screen-off / Keyguard lock check (overrides stale XML or empty idleBlocked dumps!)
+  if (hardwareState?.screenOff || hardwareState?.keyguardLocked) {
+    return {
+      pageType: 'screen_locked',
+      summary: hardwareState.screenOff
+        ? '检测到手机硬件已息屏（屏幕关闭），已安全暂停任务并等待解锁后自动恢复'
+        : '检测到手机处于锁屏状态（Keyguard），已安全暂停任务并等待解锁后自动恢复',
+      foregroundPackage: detectedPkg || 'com.android.systemui',
+      cards: [],
+      nodeCount: nodes.length,
+    };
+  }
+
+  // Second-priority hardware IME check: soft keyboard is physically open (even when playing video blocks uiautomator dump!)
+  if (hardwareState?.imeVisible) {
+    return {
+      pageType: 'input_keyboard',
+      summary: '检测到系统软键盘已弹出（硬件输入法状态激活），已禁止滑动与发送并立即无感按返回键收起',
+      foregroundPackage: detectedPkg || XHS_PACKAGE,
+      cards: [],
+      nodeCount: nodes.length,
+    };
+  }
 
   const classifyByActivity = (nodeCount: number): ScreenInspectionResult | null => {
     const actLower = activityName.toLowerCase();
@@ -434,10 +556,21 @@ export function parseAndroidUiXml(
         nodeCount,
       };
     }
-    if (actLower.includes('index') || actLower.includes('search') || actLower.includes('home')) {
+    if (actLower.includes('search')) {
       return {
         pageType: 'feed',
-        summary: '小红书发现/搜索流（画面动画中）· 将自动上滑或识别下方笔记',
+        feedSource: 'search_results',
+        summary: '小红书关键词搜索流（画面动画中）· 将自动上滑或识别下方笔记',
+        foregroundPackage: XHS_PACKAGE,
+        cards: [],
+        nodeCount,
+      };
+    }
+    if (actLower.includes('index') || actLower.includes('home')) {
+      return {
+        pageType: 'feed',
+        feedSource: 'home_discover',
+        summary: '小红书首页推荐/发现流（画面动画中）· 将自动识别或按搜索锚点重定向',
         foregroundPackage: XHS_PACKAGE,
         cards: [],
         nodeCount,
@@ -499,6 +632,48 @@ export function parseAndroidUiXml(
     };
   }
 
+  const labelOf = (n: ScreenNodeInfo) => `${n.text} ${n.contentDesc}`.trim();
+  const allLabels = nodes.map(labelOf).filter(Boolean);
+  const actLower = activityName.toLowerCase();
+
+  // 0. Lock screen / Keyguard detection (even before other_app check, so we NEVER spam launch-xhs on a locked phone!)
+  const isLockScreen =
+    /keyguard|lockscreen|bouncer/i.test(actLower) ||
+    (detectedPkg === 'com.android.systemui' &&
+      allLabels.some((l) => /输入密码|向上滑动解锁|紧急呼叫|图案解锁|锁屏|指纹解锁/.test(l))) ||
+    nodes.some((n) => /keyguard|lock_icon|pinEntry/i.test(n.resourceId));
+  if (isLockScreen) {
+    return {
+      pageType: 'screen_locked',
+      summary: '检测到手机处于锁屏/息屏状态，已安全暂停任务（避免反复拉起 App）',
+      foregroundPackage: detectedPkg || 'com.android.systemui',
+      cards: [],
+      nodeCount: nodes.length,
+    };
+  }
+
+  // 0b. IME / Soft Keyboard overlay window (never misclassify Sogou/Baidu/Gboard IME as other_app!)
+  const isImeOverlayPkg =
+    /inputmethod|sogou|baidu\.input|gboard|iflytek|latinime|miui.*ime|com\.touchtype/i.test(
+      detectedPkg
+    );
+  const imeKeyboardKeyHits = nodes.filter(
+    (n) =>
+      n.cy > h * 0.45 &&
+      /^(分词|重输|收起键盘|换行|符号|ABC|DEF|GHI|JKL|MNO|PQRS|TUV|WXYZ)$/.test(
+        n.text.trim()
+      )
+  ).length;
+  if (isImeOverlayPkg || imeKeyboardKeyHits >= 2) {
+    return {
+      pageType: 'input_keyboard',
+      summary: '检测到输入法软键盘浮层已弹出，已拦截滑动与「发送」并立即按返回键无感收起',
+      foregroundPackage: XHS_PACKAGE,
+      cards: [],
+      nodeCount: nodes.length,
+    };
+  }
+
   if (detectedPkg && detectedPkg !== XHS_PACKAGE && xhsNodesCount === 0) {
     return {
       pageType: 'other_app',
@@ -508,10 +683,6 @@ export function parseAndroidUiXml(
       nodeCount: nodes.length,
     };
   }
-
-  const labelOf = (n: ScreenNodeInfo) => `${n.text} ${n.contentDesc}`.trim();
-  const allLabels = nodes.map(labelOf).filter(Boolean);
-  const actLower = activityName.toLowerCase();
 
   // 1. Captcha / Security Verification / Login wall -> pause safely
   const captchaHit = allLabels.find((l) =>
@@ -527,7 +698,29 @@ export function parseAndroidUiXml(
     };
   }
 
-  // 2. Popups (Teen mode / Version update / Splash ad skip / Misclick feedback sheet)
+  // 1b. Network Offline / Load Failed screen -> retry with backoff instead of blind-swiping
+  const hasNetworkError = allLabels.some((l) =>
+    /网络不给力|网络连接失败|请检查网络|无网络连接|网络开小差|加载失败/.test(l)
+  );
+  if (hasNetworkError) {
+    const retryNode = nodes.find((n) =>
+      /^(点击重试|重试|重新加载|刷新重试|刷新)$/.test(labelOf(n))
+    );
+    return {
+      pageType: 'network_error',
+      summary: retryNode
+        ? `检测到网络异常/加载失败，可自动点击「${labelOf(retryNode)}」退避重试`
+        : '检测到网络异常/加载失败，将退避等待并安全重试',
+      foregroundPackage: XHS_PACKAGE,
+      retryTarget: retryNode
+        ? { label: labelOf(retryNode), x: retryNode.cx, y: retryNode.cy }
+        : undefined,
+      cards: [],
+      nodeCount: nodes.length,
+    };
+  }
+
+  // 2. Popups (Teen mode / Version update / Splash ad skip / Misclick feedback sheet / System permission / Draft discard)
   if (config.undoMisclick) {
     const misclickSheet = allLabels.some((l) =>
       /减少此类推荐|举报该笔记|屏蔽作者|内容引起不适/.test(l)
@@ -544,13 +737,68 @@ export function parseAndroidUiXml(
     }
   }
 
+  // 2b. Share / Forward bottom sheet (accidentally opened share menu)
+  const shareSheetHits = allLabels.filter((l) =>
+    /^(微信好友|朋友圈|微信|QQ好友|复制链接|保存图片|生成长图|转发给好友|分享到|私信好友)$/.test(
+      l
+    )
+  ).length;
+  if (shareSheetHits >= 2) {
+    return {
+      pageType: 'share_sheet',
+      summary: '检测到误触打开了「分享/转发」底部弹窗，将立即按返回键收起',
+      foregroundPackage: XHS_PACKAGE,
+      cards: [],
+      nodeCount: nodes.length,
+    };
+  }
+
+  // 2c. Accidentally entered Create/Publish Note Editor or Album Picker (strictly forbidden zone!)
+  const hasDraftDiscardDialog = allLabels.some((l) => /保存草稿|保留草稿|放弃本次编辑/.test(l));
+  if (hasDraftDiscardDialog) {
+    const discardBtn = nodes.find((n) => /^(不保存|放弃|直接退出|离开)$/.test(labelOf(n)));
+    return {
+      pageType: 'popup',
+      summary: discardBtn
+        ? `检测到误入发笔记草稿提示，将安全点击「${labelOf(discardBtn)}」退出`
+        : '检测到误入发笔记草稿提示，将按返回键退出',
+      foregroundPackage: XHS_PACKAGE,
+      popupDismissTarget: discardBtn
+        ? { label: labelOf(discardBtn), x: discardBtn.cx, y: discardBtn.cy }
+        : undefined,
+      cards: [],
+      nodeCount: nodes.length,
+    };
+  }
+  const isPublishEditor =
+    /publish|postnote|album|camera|composer/i.test(actLower) ||
+    allLabels.some((l) => /^(发布笔记|存草稿|从相册选择|拍同款)$/.test(l)) ||
+    (allLabels.some((l) => l === '下一步') &&
+      allLabels.some((l) => /所有照片|最近项目|相册|草稿箱/.test(l)));
+  if (isPublishEditor) {
+    return {
+      pageType: 'publish_editor',
+      summary: '检测到误入「发笔记/相册发布」禁区，禁止一切点击操作并立即按返回键撤离',
+      foregroundPackage: XHS_PACKAGE,
+      cards: [],
+      nodeCount: nodes.length,
+    };
+  }
+
   const hasPopupContext = allLabels.some((l) =>
-    /青少年模式|发现新版本|版本更新|升级到最新版|开启通知|隐私政策/.test(l)
+    /青少年模式|发现新版本|版本更新|升级到最新版|开启通知|隐私政策|定位权限|通讯录|开启个性化|评价一下|允许小红书访问|应用无响应/.test(
+      l
+    )
   );
   const dismissNode = nodes.find((n) => {
     const l = labelOf(n);
     if (/^跳过(\s*\d+s?)?$/.test(l) || /^跳过广告$/.test(l)) return true;
-    if (hasPopupContext && /^(我知道了|暂不更新|以后再说|下次再说|暂不开启|关闭|取消)$/.test(l)) {
+    if (
+      hasPopupContext &&
+      /^(我知道了|暂不更新|以后再说|下次再说|暂不开启|残忍拒绝|拒绝|不允许|仅在使用中允许|等待|关闭|取消|不感兴趣)$/.test(
+        l
+      )
+    ) {
       return true;
     }
     return false;
@@ -567,21 +815,65 @@ export function parseAndroidUiXml(
     };
   }
 
-  // 3. Full-screen Live / Sponsored Ad check
-  const isFullLive =
-    allLabels.some((l) => /点击进入直播间|送礼物|连麦|正在直播/.test(l)) &&
-    !allLabels.some((l) => l === '首页' || l === '发现');
-  if (isFullLive) {
+  // 2d. Comment Input / Soft Keyboard accidentally opened (must close via BACK, NEVER tap "发送" or swipe over keyboard!)
+  // Works both when placeholder ("爱评论的人运气都不差") is showing AND after stray characters (e.g. "55") have been typed!
+  const hasSendCommentBtn = nodes.some((n) => {
+    const t = n.text.trim();
+    const d = n.contentDesc.trim();
+    return (
+      (t === '发送' || d === '发送') &&
+      n.cx > w * 0.68 &&
+      n.cy > h * 0.22 &&
+      n.cy < h * 0.88
+    );
+  });
+  const hasActiveCommentEditText = nodes.some(
+    (n) =>
+      /EditText/i.test(n.className) &&
+      n.cy > h * 0.20 &&
+      n.cy < h * 0.85
+  );
+  const hasCommentComposerPrompt = nodes.some(
+    (n) =>
+      n.cy > h * 0.20 &&
+      n.cy < h * 0.82 &&
+      /爱评论的人运气都不差|善语结善缘|说点什么|留下你的想法|有爱评论/.test(labelOf(n))
+  );
+  const hasBottomNavQuick = allLabels.some((l) => l === '首页') && allLabels.some((l) => l === '我' || l === '消息');
+  if (
+    hasSendCommentBtn &&
+    (hasActiveCommentEditText || hasCommentComposerPrompt || !hasBottomNavQuick)
+  ) {
     return {
-      pageType: 'ad_or_live',
-      summary: '当前处于直播间或广告推广页，将按策略自动跳过',
+      pageType: 'input_keyboard',
+      summary: '检测到误触弹出了评论输入框与软键盘，已拦截「发送」并立即按返回键无感收起键盘',
       foregroundPackage: XHS_PACKAGE,
       cards: [],
       nodeCount: nodes.length,
     };
   }
 
-  // Search bar target if present
+  // 3. Full-screen Live / Sponsored Ad / Shopping Product Detail check
+  const isFullLive =
+    allLabels.some((l) => /点击进入直播间|送礼物|连麦|正在直播/.test(l)) &&
+    !allLabels.some((l) => l === '首页' || l === '发现');
+  const isFullShopDetail =
+    !allLabels.some((l) => l === '首页' || l === '发现' || l === '全部') &&
+    allLabels.some((l) => /^(加入购物车|立即购买|领券购买|去购买)$/.test(l)) &&
+    allLabels.some((l) => /店铺|客服|商品详情|已售|¥\s*\d/.test(l));
+  if (isFullLive || isFullShopDetail) {
+    return {
+      pageType: 'ad_or_live',
+      summary: isFullShopDetail
+        ? '当前处于商品详情/带货页，将按策略自动返回跳过'
+        : '当前处于直播间或广告推广页，将按策略自动跳过',
+      foregroundPackage: XHS_PACKAGE,
+      cards: [],
+      nodeCount: nodes.length,
+    };
+  }
+
+  // Search bar target & active query extraction (when on Search Results page)
   const searchNode = nodes.find(
     (n) =>
       n.cy < h * 0.16 &&
@@ -589,15 +881,50 @@ export function parseAndroidUiXml(
   );
   const searchInputTarget = searchNode ? { x: searchNode.cx, y: searchNode.cy } : undefined;
 
-  // Like / Collect / Comment targets if on detail page
-  const likeNode = nodes.find((n) => /点赞|赞\s*\d|喜欢/.test(labelOf(n)) && n.cy > h * 0.45);
-  const collectNode = nodes.find((n) => /收藏/.test(labelOf(n)) && n.cy > h * 0.45);
-  const commentNode = nodes.find(
-    (n) =>
-      n.cy > h * 0.5 &&
-      (/评论/.test(labelOf(n)) || /comment_icon|comment_btn|tv_comment/i.test(n.resourceId)) &&
-      !/说点什么|善语结善缘|爱评论的人/.test(labelOf(n))
-  );
+  const searchQueryNode = nodes.find((n) => {
+    const t = n.text.trim();
+    if (!t || t.length < 1 || t.length > 32) return false;
+    if (n.cy <= h * 0.035 || n.cy >= h * 0.16) return false;
+    if (n.cx <= w * 0.10 || n.cx >= w * 0.88) return false;
+    if (NAV_STOP_WORDS.has(t)) return false;
+    if (/^(搜索|搜索你感兴趣的内容|搜一搜|清空|清除|关闭|筛选|5G|4G|Wi-Fi)$/i.test(t)) return false;
+    if (/^\d{1,2}:\d{2}$/.test(t) || /^\d{1,3}%$/.test(t)) return false;
+    const isSearchBox =
+      /EditText/i.test(n.className) ||
+      /search|query|keyword|input|et_|tv_search/i.test(n.resourceId);
+    return isSearchBox;
+  });
+  const detectedSearchQuery = searchQueryNode ? searchQueryNode.text.trim() : undefined;
+
+  // Like / Collect / Comment drawer icon targets on detail page.
+  // CRITICAL: Strictly reject bottom-left comment input boxes ("说点什么 / 写评论 / 发评论 / EditText / wide bar")
+  // so tapping commentTarget ALWAYS opens the read-only comment drawer and NEVER pops up the soft keyboard!
+  const likeNode = nodes.find((n) => /点赞|赞\s*\d|喜欢/.test(labelOf(n)) && n.cy > h * 0.45 && n.cx >= w * 0.48);
+  const collectNode = nodes.find((n) => /收藏/.test(labelOf(n)) && n.cy > h * 0.45 && n.cx >= w * 0.48);
+  const commentNode = nodes.find((n) => {
+    const l = labelOf(n);
+    if (n.cy <= h * 0.45 || n.cy >= h * 0.96) return false;
+    // Comment drawer icon on Xiaohongshu video/image detail is ALWAYS on the right half (never the left input pill!)
+    if (n.cx < w * 0.52) return false;
+    // Reject text input boxes, wide input pills, and any "write comment" prompt labels
+    if (/EditText/i.test(n.className)) return false;
+    if (n.width > w * 0.34) return false;
+    if (/comment_input|comment_edit|et_comment|input_comment|edit_text|comment_bar|hint/i.test(n.resourceId)) {
+      return false;
+    }
+    if (
+      /说点什么|善语结善缘|爱评论|有爱评论|写评论|发评论|发表评论|留下你的想法|让大家听到|评论一下|友善评论/.test(
+        l
+      )
+    ) {
+      return false;
+    }
+    return (
+      /^评论(?:\s*[\d.万千wWkK+]+)?$/.test(l) ||
+      /^[\d.万千wWkK+]+\s*评论$/.test(l) ||
+      /comment_icon|comment_btn|tv_comment/i.test(n.resourceId)
+    );
+  });
   const hasReachedCommentsEnd = allLabels.some((l) =>
     /到底了|已经到底|没有更多评论|没有更多了|暂无评论|暂时还没有评论|还没有评论|抢首评|快来抢沙发|快来发表你的评论|THE END/i.test(
       l
@@ -687,6 +1014,9 @@ export function parseAndroidUiXml(
   const hasBottomNav =
     allLabels.some((l) => l === '首页') &&
     allLabels.some((l) => l === '我' || l === '消息');
+  const homeTabNode = hasBottomNav
+    ? nodes.find((n) => n.text.trim() === '首页' && n.cy > h * 0.85)
+    : undefined;
   const hasFeedTopTabs =
     allLabels.some((l) => l === '发现') &&
     allLabels.some((l) => l === '关注' || l === '附近' || l === '同城');
@@ -696,9 +1026,53 @@ export function parseAndroidUiXml(
       (l) => l === '图文' || l === '图片' || l === '视频' || l === '用户' || l === '商品' || l === '问点点'
     );
 
-  // Locate Xiaohongshu search-result tabs ("全部" / "图文" or "图片" / "视频") in top 28% of screen
+  // 4-pre. Bottom Nav Wrong Tab detection (drifted onto 「消息」/「我」/「市集」 instead of 「首页」)
+  if (hasBottomNav && !hasFeedTopTabs && !hasSearchResultTabs) {
+    const selectedBottomTab = nodes.find(
+      (n) =>
+        n.selected === true &&
+        n.cy > h * 0.85 &&
+        /^(消息|我|市集|购物)$/.test(n.text.trim())
+    );
+    const isMessagesTab =
+      selectedBottomTab?.text.trim() === '消息' ||
+      allLabels.some((l) => l === '赞和收藏' || l === '新增关注' || l === '评论和@') ||
+      (allLabels.some((l) => l === '消息') && allLabels.some((l) => /发现群聊|清除未读|陌生人消息/.test(l)));
+    const isMyProfileTab =
+      selectedBottomTab?.text.trim() === '我' ||
+      allLabels.some((l) => l === '编辑资料' || l === '创作中心') ||
+      (allLabels.some((l) => /^小红书号\s*[:：]/.test(l)) &&
+        allLabels.some((l) => /获赞与收藏/.test(l)));
+    const isMarketTab =
+      !isMessagesTab &&
+      !isMyProfileTab &&
+      (selectedBottomTab?.text.trim() === '市集' ||
+        selectedBottomTab?.text.trim() === '购物' ||
+        allLabels.some((l) => l === '购物车' || l === '我的订单' || l === '订单') ||
+        allLabels.filter((l) => /¥\s*\d|已售\s*\d|领券|买手推荐/.test(l)).length >= 3);
+
+    if (isMessagesTab || isMyProfileTab || isMarketTab) {
+      const tabName: '消息' | '我' | '市集' = isMessagesTab
+        ? '消息'
+        : isMyProfileTab
+          ? '我'
+          : '市集';
+      return {
+        pageType: 'wrong_bottom_tab',
+        wrongBottomTabName: tabName,
+        homeTabTarget: homeTabNode ? { x: homeTabNode.cx, y: homeTabNode.cy } : undefined,
+        summary: `检测到当前处于底部「${tabName}」页（非首页笔记流）· 将自动切回笔记流`,
+        foregroundPackage: XHS_PACKAGE,
+        cards: [],
+        nodeCount: nodes.length,
+      };
+    }
+  }
+
+  // Locate Xiaohongshu search-result tabs ("全部"/"综合" / "图文"/"图片" / "视频") in top 28% of screen
   const allTabNode = hasSearchResultTabs
-    ? nodes.find((n) => n.text.trim() === '全部' && n.cy < h * 0.28)
+    ? nodes.find((n) => n.text.trim() === '全部' && n.cy < h * 0.28) ??
+      nodes.find((n) => n.text.trim() === '综合' && n.cy < h * 0.28)
     : undefined;
   const imageTabNode = hasSearchResultTabs
     ? nodes.find((n) => (n.text.trim() === '图文' || n.text.trim() === '图片') && n.cy < h * 0.28)
@@ -706,26 +1080,95 @@ export function parseAndroidUiXml(
   const videoTabNode = hasSearchResultTabs
     ? nodes.find((n) => n.text.trim() === '视频' && n.cy < h * 0.28)
     : undefined;
+  const askAiTabNode = hasSearchResultTabs
+    ? nodes.find((n) => /问点点/.test(labelOf(n)) && n.cy < h * 0.28)
+    : undefined;
 
-  // 4a. Search Wrong Tab detection (e.g. drifted onto "用户" or "商品" tab in search results!)
+  // Guard against Xiaohongshu's sticky right-side 「问点点」 button occluding the 「视频」 tab:
+  // if 「视频」 is partially or fully covered by 「问点点」, NEVER tap into 「问点点」!
+  let safeVideoTabTarget: { x: number; y: number } | undefined;
+  let videoTabNeedsScrollY: number | undefined;
+  if (videoTabNode) {
+    const rightObstacleX = askAiTabNode ? askAiTabNode.bounds[0] : Math.round(w * 0.94);
+    const exposedWidth = rightObstacleX - videoTabNode.bounds[0];
+    if (videoTabNode.bounds[2] <= rightObstacleX - 10 && videoTabNode.cx < w * 0.84) {
+      safeVideoTabTarget = { x: videoTabNode.cx, y: videoTabNode.cy };
+    } else if (exposedWidth >= Math.round(w * 0.055)) {
+      const safeX = Math.round(
+        videoTabNode.bounds[0] + Math.min(exposedWidth * 0.42, Math.round(w * 0.035))
+      );
+      safeVideoTabTarget = { x: safeX, y: videoTabNode.cy };
+    } else {
+      // Occluded behind 「问点点」 — signal runner to horizontally scroll the tab bar left first
+      videoTabNeedsScrollY = videoTabNode.cy;
+    }
+  }
+
+  // Detect Search Results context even AFTER scrolling collapses the top 「全部/图片/视频」 tab bar!
+  const hasSearchSubmitBtn = nodes.some(
+    (n) => n.text.trim() === '搜索' && n.cx > w * 0.74 && n.cy > h * 0.035 && n.cy < h * 0.16
+  );
+  const hasSearchFilterChipBar =
+    nodes.filter(
+      (n) =>
+        n.cy > h * 0.12 &&
+        n.cy < h * 0.78 &&
+        /^(综合|最新|最热|筛选)$/.test(n.text.trim())
+    ).length >= 2;
+  const isSearchResultsContext =
+    hasSearchResultTabs ||
+    (!hasBottomNav &&
+      !hasFeedTopTabs &&
+      (hasSearchFilterChipBar ||
+        (hasSearchSubmitBtn && Boolean(detectedSearchQuery)) ||
+        actLower.includes('search')));
+
+  // 4a. Search Wrong Tab detection (e.g. drifted onto "用户", "商品", or "直播" tab in search results!)
   if (hasSearchResultTabs && !hasBottomNav) {
+    const selectedWrongSearchTab = nodes.find(
+      (n) =>
+        n.selected === true &&
+        n.cy < h * 0.28 &&
+        /^(用户|商品|直播|群聊|地点|店铺)$/.test(n.text.trim())
+    );
     const bodyNodes = nodes.filter((n) => n.cy > h * 0.22);
     const bodyLabels = bodyNodes.map(labelOf).filter(Boolean);
     const userFollowBtnCount = bodyNodes.filter(
       (n) => n.text.trim() === '关注' && n.cx > w * 0.68
     ).length;
+    const hasFanStatInList = bodyLabels.some((l) =>
+      /(?:^粉丝\s*[\d.]|[\d.万千wWkK+]\s*粉丝)/.test(l)
+    );
+    const userNoteCountLines = bodyLabels.filter((l) => /^笔记\s*[·・]?\s*\d/.test(l)).length;
     const isUsersTab =
+      selectedWrongSearchTab?.text.trim() === '用户' ||
       bodyLabels.some((l) => /小红书号\s*[:：]/.test(l)) ||
-      (bodyLabels.some((l) => /^粉丝\s*\d/.test(l)) && userFollowBtnCount >= 2) ||
-      userFollowBtnCount >= 3;
+      (hasFanStatInList && userFollowBtnCount >= 1) ||
+      userNoteCountLines >= 2 ||
+      userFollowBtnCount >= 2;
     const isGoodsTab =
-      !isUsersTab &&
-      bodyLabels.filter((l) => /¥\s*\d|已售\s*\d|领券|店铺/.test(l)).length >= 3;
+      selectedWrongSearchTab?.text.trim() === '商品' ||
+      selectedWrongSearchTab?.text.trim() === '店铺' ||
+      (!isUsersTab &&
+        bodyLabels.filter((l) => /¥\s*\d|已售\s*\d|领券|店铺|买手店|旗舰店/.test(l)).length >= 3);
+    const isLiveTab =
+      selectedWrongSearchTab?.text.trim() === '直播' ||
+      (!isUsersTab &&
+        !isGoodsTab &&
+        bodyLabels.filter((l) => /直播中|正在直播|观看\s*\d|直播回放/.test(l)).length >= 2);
 
-    if (isUsersTab || isGoodsTab) {
-      const tabName = isUsersTab ? '用户' : '商品';
+    if (selectedWrongSearchTab || isUsersTab || isGoodsTab || isLiveTab) {
+      const tabName = selectedWrongSearchTab
+        ? selectedWrongSearchTab.text.trim()
+        : isUsersTab
+          ? '用户'
+          : isGoodsTab
+            ? '商品'
+            : '直播';
       return {
         pageType: 'search_wrong_tab',
+        feedSource: 'search_results',
+        detectedSearchQuery,
         wrongSearchTabName: tabName,
         summary: `检测到搜索页偏移到「${tabName}」栏（非笔记流）· 将自动切回笔记列表`,
         foregroundPackage: XHS_PACKAGE,
@@ -733,7 +1176,8 @@ export function parseAndroidUiXml(
         searchInputTarget,
         allTabTarget: allTabNode ? { x: allTabNode.cx, y: allTabNode.cy } : undefined,
         imageTabTarget: imageTabNode ? { x: imageTabNode.cx, y: imageTabNode.cy } : undefined,
-        videoTabTarget: videoTabNode ? { x: videoTabNode.cx, y: videoTabNode.cy } : undefined,
+        videoTabTarget: safeVideoTabTarget,
+        videoTabNeedsScrollY,
         nodeCount: nodes.length,
       };
     }
@@ -748,23 +1192,68 @@ export function parseAndroidUiXml(
 
   const isAuthorProfileByActivity =
     /profile|userhome|otheruser|user_profile|author_home|personalhome/.test(actLower);
-  const hasSendDmBtn = allLabels.some((l) => /^(发私信|私信)$/.test(l));
+
+  // Unmistakable Author/UP Profile signals that never appear on normal Note Detail pages.
+  // Checked strictly by exact/anchored labels and upper-screen bounds so captions never false-trigger,
+  // and allowed to override lingering underlying Note Detail comment bars kept in Xiaohongshu's ViewPager/Fragment stack.
+  const hasSendDmBtn = nodes.some((n) => {
+    const l = labelOf(n);
+    return (
+      /^(发私信|私信)$/.test(l) &&
+      n.cy > h * 0.14 &&
+      n.cy < h * 0.72 &&
+      n.width < w * 0.55
+    );
+  });
+  const hasXhsIdHeader = nodes.some((n) => {
+    const t = n.text.trim();
+    const desc = n.contentDesc.trim();
+    return (
+      n.cy > h * 0.06 &&
+      n.cy < h * 0.48 &&
+      (/^小红书号\s*[:：]/.test(t) || /^小红书号\s*[:：]/.test(desc))
+    );
+  });
+  const hasLikesAndCollectsStat = nodes.some((n) => {
+    const l = labelOf(n);
+    return n.cy > h * 0.12 && n.cy < h * 0.56 && l.length <= 24 && /获赞与收藏/.test(l);
+  });
+  const hasFansStatUpper = nodes.some((n) => {
+    const l = labelOf(n);
+    return (
+      n.cy > h * 0.12 &&
+      n.cy < h * 0.56 &&
+      l.length <= 16 &&
+      (/^粉丝$/.test(l) ||
+        /^粉丝\s*[\d.万千wWkK+]+$/.test(l) ||
+        /^[\d.万千wWkK+]+\s*粉丝$/.test(l))
+    );
+  });
+  const hasProfileStatsCluster = hasLikesAndCollectsStat && (hasFansStatUpper || hasXhsIdHeader);
   const hasProfileEmptyOrTabs =
-    allLabels.some((l) => /TA还没有|获赞与收藏|TA的笔记|专辑\s*\d/.test(l)) ||
+    allLabels.some((l) => /TA还没有|获赞与收藏|TA的笔记|TA的收藏|专辑\s*\d/.test(l)) ||
     (allLabels.some((l) => l === '笔记' || /^笔记\s*\d+$/.test(l)) &&
       allLabels.some((l) => l === '收藏' || /^收藏\s*\d+$/.test(l)));
   const hasFollowBtnUpper = nodes.some(
-    (n) => n.text.trim() === '关注' && n.cy > h * 0.12 && n.cy < h * 0.55
+    (n) =>
+      /^(关注|已关注|互相关注)$/.test(n.text.trim()) &&
+      n.cy > h * 0.12 &&
+      n.cy < h * 0.58
   );
+
+  const hasStrongAuthorProfileSignal =
+    isAuthorProfileByActivity ||
+    hasSendDmBtn ||
+    hasProfileStatsCluster ||
+    (hasXhsIdHeader && (hasFollowBtnUpper || hasProfileEmptyOrTabs || hasFansStatUpper));
 
   if (
     !hasBottomNav &&
     !hasFeedTopTabs &&
     !hasSearchResultTabs &&
-    !hasDetailCommentBar &&
-    (isAuthorProfileByActivity ||
-      hasSendDmBtn ||
-      (hasProfileEmptyOrTabs && (hasFollowBtnUpper || allLabels.some((l) => /小红书号/.test(l)))))
+    !isSearchResultsContext &&
+    (hasStrongAuthorProfileSignal ||
+      (!hasDetailCommentBar && hasProfileEmptyOrTabs && hasFollowBtnUpper))
   ) {
     return {
       pageType: 'author_profile',
@@ -788,8 +1277,9 @@ export function parseAndroidUiXml(
     collectNode.cx > w * 0.8 &&
     Math.abs(likeNode.cx - collectNode.cx) < w * 0.1;
 
-  if (!hasBottomNav && !hasFeedTopTabs && !hasSearchResultTabs) {
-    // Detect full-screen Xiaohongshu AI Answer / "问点点" detail screen so we exit immediately
+  if (!hasBottomNav && !hasFeedTopTabs && !hasSearchResultTabs && !isSearchResultsContext) {
+    // Detect full-screen Xiaohongshu AI Answer / "问点点" detail screen so we exit immediately.
+    // Strictly excluded on Search Results pages (even after scrolling collapses the top tabs!) so inline AI cards never trigger BACK!
     const isAiAnswerDetail =
       !imageProgress &&
       !hasVideoPlayerSignals &&
@@ -876,23 +1366,24 @@ export function parseAndroidUiXml(
 
   // 5. Feed / Search Waterfall: detect & exclude top AI Summary Card ("问点点 / ai参考XX篇笔记生成")
   //    plus any secondary filter bar ("综合 / 最新") sitting between the AI card and real notes.
-  const aiSummaryNodes = nodes.filter(
-    (n) =>
-      n.cy > h * 0.17 &&
-      n.cy < h * 0.80 &&
-      (AI_SUMMARY_TEXT_RE.test(labelOf(n)) || AI_SUMMARY_RES_RE.test(n.resourceId))
-  );
+  const aiSummaryNodes = nodes.filter((n) => {
+    const label = labelOf(n);
+    if (n.cy <= h * 0.10 || n.cy >= h * 0.80) return false;
+    // Exclude the top search tab bar's sticky 「问点点」 tab itself from counting as an inline summary card
+    if (/^问点点$/.test(label) && n.cy < h * 0.18) return false;
+    return AI_SUMMARY_TEXT_RE.test(label) || AI_SUMMARY_RES_RE.test(n.resourceId);
+  });
   const hasAiSummaryCard = aiSummaryNodes.length > 0;
   const aiSummaryBottomY = hasAiSummaryCard
     ? Math.max(...aiSummaryNodes.map((n) => n.bounds[3])) + Math.round(h * 0.03)
     : 0;
 
-  // On search results, a filter chip bar ("综合" + "最新"/"最热"/"筛选") separates the top AI card from the 2-column notes below
-  const searchFilterChipNodes = hasSearchResultTabs
+  // On search results (even after scrolling collapses the top tabs), a filter chip bar ("综合" + "最新"/"最热"/"筛选") separates the top AI card from the 2-column notes below
+  const searchFilterChipNodes = isSearchResultsContext
     ? nodes.filter(
         (n) =>
-          n.cy > h * 0.22 &&
-          n.cy < h * 0.75 &&
+          n.cy > h * 0.12 &&
+          n.cy < h * 0.78 &&
           /^(综合|最新|最热|筛选)$/.test(n.text.trim())
       )
     : [];
@@ -994,12 +1485,44 @@ export function parseAndroidUiXml(
         );
       });
 
-    const isAdOrLive = nearby.some((other) =>
-      /广告|赞助|推广|直播中|直播|商品卡|立即购买/.test(labelOf(other))
-    );
+    const badgeNearby = nearby.filter((other) => {
+      if (other === titleNode) return false;
+      const dy = titleNode.cy - other.cy;
+      if (dy < -h * 0.05 || dy > h * 0.24) return false;
+      // Exclude neighboring card long titles from bleeding down as badges
+      if (other.text.trim().length > 16 && !AD_COMMERCE_RES_RE.test(other.resourceId)) {
+        return false;
+      }
+      return true;
+    });
 
-    const matchedKeyword = keywords.find((kw) => titleNode.text.includes(kw)) ?? null;
-    const excludedReason = excludeWords.find((ew) => titleNode.text.includes(ew)) ?? null;
+    const nearbyLiveHit = badgeNearby.some(
+      (other) => LIVE_TEXT_RE.test(labelOf(other)) || /live_badge|live_tag/i.test(other.resourceId)
+    );
+    const nearbyAdHit = badgeNearby.some(
+      (other) =>
+        AD_COMMERCE_TEXT_RE.test(labelOf(other)) || AD_COMMERCE_RES_RE.test(other.resourceId)
+    );
+    const titleAdHit = AD_COMMERCE_TEXT_RE.test(titleNode.text);
+    const isAdOrLive = nearbyLiveHit || nearbyAdHit || titleAdHit;
+    const adReason = nearbyLiveHit
+      ? '直播内容'
+      : nearbyAdHit || titleAdHit
+        ? '广告/推广/带货卡'
+        : null;
+
+    // Match keywords & exclude words case-insensitively across title and nearby card labels/tags
+    const cardSearchText = [titleNode.text, titleNode.contentDesc, ...nearby.map(labelOf)]
+      .join(' ')
+      .toLowerCase();
+    const titleLower = `${titleNode.text} ${titleNode.contentDesc}`.toLowerCase();
+
+    const matchedKeyword =
+      keywords.find((kw) => titleLower.includes(kw.toLowerCase())) ??
+      keywords.find((kw) => kw.length >= 2 && cardSearchText.includes(kw.toLowerCase())) ??
+      null;
+    const excludedReason =
+      excludeWords.find((ew) => titleLower.includes(ew.toLowerCase())) ?? null;
 
     // Tap slightly above the title (onto the card cover), clamped strictly BELOW any top AI summary card!
     const tapY = Math.max(
@@ -1011,6 +1534,7 @@ export function parseAndroidUiXml(
       title: titleNode.text.trim(),
       type: isVideo ? 'video' : 'image',
       isAdOrLive,
+      adReason,
       matchedKeyword,
       excludedReason,
       durationSec,
@@ -1023,25 +1547,48 @@ export function parseAndroidUiXml(
     });
   }
 
-  if (hasBottomNav || hasFeedTopTabs || hasSearchResultTabs || cards.length >= 2) {
+  if (hasBottomNav || hasFeedTopTabs || hasSearchResultTabs || isSearchResultsContext || cards.length >= 2) {
     const videoCount = cards.filter((c) => c.type === 'video').length;
     const imageCount = cards.length - videoCount;
     const aiTag = hasAiSummaryCard ? '（已自动排除顶部 AI 回答）' : '';
+    const isSearchResultsFeed =
+      hasSearchResultTabs ||
+      isSearchResultsContext ||
+      (!hasBottomNav && !hasFeedTopTabs && (actLower.includes('search') || Boolean(detectedSearchQuery)));
+    const isHomeDiscoverFeed =
+      !isSearchResultsFeed &&
+      (hasBottomNav || hasFeedTopTabs || actLower.includes('index') || actLower.includes('home'));
+    const feedSource: FeedSource = isSearchResultsFeed
+      ? 'search_results'
+      : isHomeDiscoverFeed
+        ? 'home_discover'
+        : 'unknown';
+    const feedTitle =
+      feedSource === 'search_results'
+        ? detectedSearchQuery
+          ? `关键词搜索流（「${detectedSearchQuery}」）`
+          : '关键词搜索瀑布流'
+        : feedSource === 'home_discover'
+          ? '首页推荐/发现流'
+          : '发现/搜索瀑布流';
     return {
       pageType: 'feed',
+      feedSource,
+      detectedSearchQuery: feedSource === 'search_results' ? detectedSearchQuery : undefined,
       hasAiSummaryCard,
       summary:
         cards.length > 0
-          ? `发现/搜索瀑布流${aiTag} · 识别到 ${cards.length} 篇真实笔记（${videoCount} 视频 / ${imageCount} 图文）`
+          ? `${feedTitle}${aiTag} · 识别到 ${cards.length} 篇真实笔记（${videoCount} 视频 / ${imageCount} 图文）`
           : hasAiSummaryCard
             ? '检测到搜索顶部 AI 回答卡片 · 已自动忽略，将上滑浏览下方真实笔记'
-            : '发现/搜索瀑布流 · 准备上滑加载下一屏笔记',
+            : `${feedTitle} · 准备上滑加载下一屏笔记`,
       foregroundPackage: XHS_PACKAGE,
       cards,
       searchInputTarget,
       allTabTarget: allTabNode ? { x: allTabNode.cx, y: allTabNode.cy } : undefined,
       imageTabTarget: imageTabNode ? { x: imageTabNode.cx, y: imageTabNode.cy } : undefined,
-      videoTabTarget: videoTabNode ? { x: videoTabNode.cx, y: videoTabNode.cy } : undefined,
+      videoTabTarget: safeVideoTabTarget,
+      videoTabNeedsScrollY,
       nodeCount: nodes.length,
     };
   }
@@ -1068,6 +1615,76 @@ export function parseAndroidUiXml(
 }
 
 /**
+ * Evaluates every detected waterfall card against ad/live filters, exclude words,
+ * deduplication, strict media-type mode, and optional strict keyword matching,
+ * returning both eligible cards and explicit skip reasons for audit & telemetry.
+ */
+export function evaluateFeedCards(
+  cards: DetectedNoteCard[],
+  config: TideConfig,
+  mode: RealDeviceWorkflowMode,
+  visitedTitles: string[]
+): FeedEvaluationResult {
+  const visitedSet = new Set(visitedTitles);
+  const eligible: DetectedNoteCard[] = [];
+  const skipped: EvaluatedFeedCardSkip[] = [];
+
+  for (const c of cards) {
+    if (config.skipLiveAndAds && c.isAdOrLive) {
+      skipped.push({
+        card: c,
+        kind: 'ad',
+        reason: c.adReason || '广告/直播过滤',
+      });
+      continue;
+    }
+    if (c.excludedReason) {
+      skipped.push({
+        card: c,
+        kind: 'excluded',
+        reason: `命中排除词「${c.excludedReason}」`,
+      });
+      continue;
+    }
+    if (config.deduplicateNotes && visitedSet.has(c.title)) {
+      skipped.push({
+        card: c,
+        kind: 'duplicate',
+        reason: '已浏览去重',
+      });
+      continue;
+    }
+    if (mode === 'video_stream' && c.type !== 'video') {
+      skipped.push({
+        card: c,
+        kind: 'wrong_type',
+        reason: '纯视频模式跳过图文',
+      });
+      continue;
+    }
+    if (mode === 'image_notes' && c.type !== 'image') {
+      skipped.push({
+        card: c,
+        kind: 'wrong_type',
+        reason: '纯图文模式跳过视频',
+      });
+      continue;
+    }
+    if (config.strictKeywordMatch && !c.matchedKeyword) {
+      skipped.push({
+        card: c,
+        kind: 'no_keyword',
+        reason: '严格模式未命中赛道词',
+      });
+      continue;
+    }
+    eligible.push(c);
+  }
+
+  return { eligible, skipped };
+}
+
+/**
  * Picks the best real note card on the current waterfall screen according to
  * workflow mode, video/image ratio, vertical-niche keywords, exclude words, and ad filter.
  */
@@ -1078,37 +1695,22 @@ export function chooseNextFeedCard(
   visitedTitles: string[],
   seed: number
 ): DetectedNoteCard | null {
-  const visitedSet = new Set(visitedTitles);
-  const eligible = cards.filter((c) => {
-    if (config.skipLiveAndAds && c.isAdOrLive) return false;
-    if (c.excludedReason) return false;
-    if (config.deduplicateNotes && visitedSet.has(c.title)) return false;
-    return true;
-  });
-
+  const { eligible } = evaluateFeedCards(cards, config, mode, visitedTitles);
   if (eligible.length === 0) return null;
 
-  // STRICT MODE ENFORCEMENT:
-  // - image_notes: NEVER pick a detected video card (return null so runner swipes feed to find real image notes)
-  // - video_stream: NEVER pick a detected image card (return null so runner swipes feed to find real videos)
-  let pool = eligible;
   let desiredType: 'video' | 'image';
   if (mode === 'video_stream') {
     desiredType = 'video';
-    pool = eligible.filter((c) => c.type === 'video');
   } else if (mode === 'image_notes') {
     desiredType = 'image';
-    pool = eligible.filter((c) => c.type === 'image');
   } else {
     desiredType = seededFloat(seed + 17) * 100 < config.videoRatio ? 'video' : 'image';
   }
 
-  if (pool.length === 0) return null;
-
   // Score cards: keyword match > desired media type > top-to-bottom natural reading order
-  const scored = pool.map((card, idx) => {
+  const scored = eligible.map((card, idx) => {
     let score = 0;
-    if (card.matchedKeyword) score += 30;
+    if (card.matchedKeyword) score += 35;
     if (card.type === desiredType) score += 20;
     // Slight preference for cards in upper/mid viewport
     score += Math.max(0, 10 - idx * 2);
@@ -1117,6 +1719,215 @@ export function chooseNextFeedCard(
 
   scored.sort((a, b) => b.score - a.score);
   return scored[0]?.card ?? null;
+}
+
+/**
+ * Tracks consecutive identical feed viewport fingerprints to detect dead/bottom-of-feed stalls
+ * so the runner can immediately rotate keywords instead of endlessly swiping a frozen screen.
+ */
+export function detectFeedStuck(
+  prevFingerprint: string,
+  nextFingerprint: string,
+  consecutiveCount: number,
+  threshold = 2
+): { nextCount: number; isStuck: boolean } {
+  if (!nextFingerprint || !prevFingerprint) {
+    return { nextCount: 0, isStuck: false };
+  }
+  if (prevFingerprint === nextFingerprint) {
+    const nextCount = consecutiveCount + 1;
+    return { nextCount, isStuck: nextCount >= threshold };
+  }
+  return { nextCount: 0, isStuck: false };
+}
+
+export interface AuthorProfileRecoveryDecision {
+  action: 'press_back' | 'reanchor_search' | 'relaunch_xhs';
+  nextAttempts: number;
+  markRecoveredFromAuthor: boolean;
+}
+
+/**
+ * Decides how to recover when the real phone lands on an Author/UP profile page:
+ * - Attempts 1–2: press BACK and flag `markRecoveredFromAuthor = true` so if BACK lands back on
+ *   an already-finished note detail, the runner returns straight to the note feed instead of
+ *   swiping left back into the author profile in a loop.
+ * - Attempt 3+: stop repeating BACK and re-anchor directly via niche keyword search (or relaunch XHS).
+ */
+export function resolveAuthorProfileRecoveryAction(
+  currentAttempts: number,
+  canSearch: boolean
+): AuthorProfileRecoveryDecision {
+  const next = Math.max(0, currentAttempts) + 1;
+  if (next <= 2) {
+    return {
+      action: 'press_back',
+      nextAttempts: next,
+      markRecoveredFromAuthor: true,
+    };
+  }
+  return {
+    action: canSearch ? 'reanchor_search' : 'relaunch_xhs',
+    nextAttempts: 0,
+    markRecoveredFromAuthor: false,
+  };
+}
+
+export interface FeedSearchAnchorDecision {
+  shouldReanchorSearch: boolean;
+  targetKeyword: string | null;
+  reason?: string;
+}
+
+/**
+ * Decides whether landing on a feed screen should immediately re-anchor back to the active
+ * keyword search results instead of accidentally browsing the Home Recommend/Discover feed.
+ */
+export function resolveFeedSearchAnchor(
+  inspection: Pick<ScreenInspectionResult, 'pageType' | 'feedSource' | 'detectedSearchQuery'>,
+  activeSearchKeyword: string | null | undefined,
+  canSearch: boolean
+): FeedSearchAnchorDecision {
+  const lockedKw = (activeSearchKeyword || '').trim();
+  if (!canSearch || !lockedKw) {
+    return { shouldReanchorSearch: false, targetKeyword: null };
+  }
+  if (inspection.pageType === 'feed' && inspection.feedSource === 'home_discover') {
+    return {
+      shouldReanchorSearch: true,
+      targetKeyword: lockedKw,
+      reason: `检测到已退回小红书「首页推荐/发现」页，偏离当前搜索词「${lockedKw}」`,
+    };
+  }
+  return { shouldReanchorSearch: false, targetKeyword: null };
+}
+
+/**
+ * Picks the keyword to use when recovering from navigation drift:
+ * preserves the currently anchored search keyword if present, only falling back to the
+ * configured niche keyword library when no keyword is anchored.
+ */
+export function pickRecoverySearchKeyword(
+  activeSearchKeyword: string | null | undefined,
+  config: TideConfig,
+  fallbackCursor: number
+): string {
+  const locked = (activeSearchKeyword || '').trim();
+  if (locked) return locked;
+  return pickActiveKeyword(config, fallbackCursor);
+}
+
+/**
+ * Allows horizontal photo flipping only when the viewport is actively on an image note's photo carousel.
+ * Swiping left while scrolled into body text or comments in Xiaohongshu drags straight into the Author Profile.
+ */
+export function shouldAllowHorizontalFlip(
+  inspection: Pick<ScreenInspectionResult, 'pageType' | 'noteScrollZone'>
+): boolean {
+  if (inspection.pageType !== 'image_note') return false;
+  return !inspection.noteScrollZone || inspection.noteScrollZone === 'carousel';
+}
+
+export interface SafeTapCheckResult {
+  safe: boolean;
+  reason?: string;
+}
+
+/**
+ * Validates that an automated tap target is inside safe screen bounds (avoiding Android system
+ * status bar, bottom gesture bar, and edge-back gesture zones) and never hits destructive labels.
+ */
+export function isSafeTapTarget(
+  x: number,
+  y: number,
+  screenWidth: number,
+  screenHeight: number,
+  label = ''
+): SafeTapCheckResult {
+  const w = Math.max(360, Math.round(screenWidth || 1080));
+  const h = Math.max(640, Math.round(screenHeight || 2400));
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    return { safe: false, reason: '无效坐标' };
+  }
+  const trimmed = label.trim();
+  if (trimmed && FORBIDDEN_TAP_LABEL_RE.test(trimmed)) {
+    return { safe: false, reason: `命中禁区高危按钮「${trimmed}」` };
+  }
+  if (y < Math.round(h * 0.05)) {
+    return { safe: false, reason: '坐标落入顶部系统状态栏禁区' };
+  }
+  if (y > Math.round(h * 0.965)) {
+    return { safe: false, reason: '坐标落入底部系统手势条禁区' };
+  }
+  if (x < Math.round(w * 0.03) || x > Math.round(w * 0.97)) {
+    return { safe: false, reason: '坐标落入系统侧边返回手势禁区' };
+  }
+  return { safe: true };
+}
+
+/**
+ * Clamps a tap coordinate safely inside the interactive viewport away from system bars and edges.
+ */
+export function clampTapCoordinates(
+  x: number,
+  y: number,
+  screenWidth: number,
+  screenHeight: number
+): { x: number; y: number } {
+  const w = Math.max(360, Math.round(screenWidth || 1080));
+  const h = Math.max(640, Math.round(screenHeight || 2400));
+  return {
+    x: Math.max(Math.round(w * 0.04), Math.min(Math.round(w * 0.96), Math.round(x))),
+    y: Math.max(Math.round(h * 0.06), Math.min(Math.round(h * 0.95), Math.round(y))),
+  };
+}
+
+export interface WatchdogEvent {
+  key: string;
+  at: number;
+}
+
+export interface WatchdogEvaluation {
+  tripped: boolean;
+  count: number;
+  nextHistory: WatchdogEvent[];
+}
+
+/**
+ * Sliding-window Action Loop Watchdog (Circuit Breaker):
+ * Trips when the same non-progress recovery action repeats >= `maxRepeats` within `windowMs`,
+ * preventing infinite BACK/retry loops on unexpected App UI changes.
+ */
+export function evaluateActionWatchdog(
+  history: WatchdogEvent[],
+  key: string,
+  now: number,
+  windowMs = 45000,
+  maxRepeats = 5
+): WatchdogEvaluation {
+  const cutoff = now - Math.max(5000, windowMs);
+  const pruned = history.filter((item) => item.at >= cutoff && item.at <= now + 1000);
+  const nextHistory = [...pruned, { key, at: now }].slice(-24);
+  const count = nextHistory.filter((item) => item.key === key).length;
+  return {
+    tripped: count >= Math.max(2, maxRepeats),
+    count,
+    nextHistory,
+  };
+}
+
+/**
+ * Returns true if the user touched the real phone screen recently enough that an active
+ * takeover auto-resume countdown should reset instead of snatching control back.
+ */
+export function shouldResetTakeoverCountdown(
+  msSinceHumanTouch: number | null | undefined,
+  thresholdMs = 3500
+): boolean {
+  if (typeof msSinceHumanTouch !== 'number' || !Number.isFinite(msSinceHumanTouch)) {
+    return false;
+  }
+  return msSinceHumanTouch >= 0 && msSinceHumanTouch < thresholdMs;
 }
 
 /**

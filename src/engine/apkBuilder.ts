@@ -260,7 +260,7 @@ export function generateAutoXApkProjectFiles(
   );
 
   const mainJs = `// 潮汐 (TIDE) 独立 APK 手机端直跑版 v1.4 (AutoX.js / AutoJs6)
-// 备案编号: ${authScopes.authCode} · 赛道: ${config.niche}
+// 模式: 个人自用（不限时长） · 赛道: ${config.niche}
 // 支持：自动排除AI回答、防滑入UP主主页/用户栏自动重定向、多段评论区深度浏览、悬浮球临时接管
 
 const CONFIG = {
@@ -401,7 +401,7 @@ threads.start(() => {
     safeSleep(2.5);
   }
 
-  for (let step = 1; step <= CONFIG.dailyMaxSwipes && !isStopped; step++) {
+  for (let step = 1; (CONFIG.dailyMaxSwipes <= 0 || step <= CONFIG.dailyMaxSwipes) && !isStopped; step++) {
     while (isPaused && !isStopped) sleep(300);
     if (dismissPopupsAndAntiDrift()) continue;
 
@@ -897,7 +897,7 @@ class TideAccessibilityService : AccessibilityService() {
         handler.removeCallbacksAndMessages(null)
         handler.postDelayed({
             if (!isRunning || isUserTakeover) return@postDelayed
-            if (swipesToday >= TideConfig.DAILY_MAX_SWIPES) {
+            if (TideConfig.DAILY_MAX_SWIPES > 0 && swipesToday >= TideConfig.DAILY_MAX_SWIPES) {
                 stopCruise("已达单日上限 (\${TideConfig.DAILY_MAX_SWIPES})")
                 return@postDelayed
             }

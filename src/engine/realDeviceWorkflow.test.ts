@@ -8,12 +8,16 @@ import {
   computeCommentScrollPlan,
   computePlannedImageFlips,
   computePlannedWatchSeconds,
+  detectFeedStuck,
+  evaluateFeedCards,
   formatSecondsToClock,
   isWithinQuietHours,
   parseAndroidUiXml,
   parseCommentTotalCount,
   parseDurationToSeconds,
   pickActiveKeyword,
+  resolveAuthorProfileRecoveryAction,
+  shouldAllowHorizontalFlip,
 } from './realDeviceWorkflow';
 import { DEFAULT_TIDE_CONFIG } from './presets';
 
@@ -576,6 +580,149 @@ test('parseCommentTotalCount and computeAdaptiveCommentLimit stop early for empt
   assert.equal(computeAdaptiveCommentLimit(5, 50, false), 5);
 });
 
+test('parseAndroidUiXml intercepts commerce/brand-cooperation cards, full shop pages, and live search tabs', () => {
+  const commerceFeedXml = `
+    <hierarchy rotation="0">
+      <node text="发现" package="com.xingin.xhs" class="android.widget.TextView" clickable="true" bounds="[380,90][500,150]" />
+      <node text="关注" package="com.xingin.xhs" class="android.widget.TextView" clickable="true" bounds="[200,90][320,150]" />
+      <node text="品牌合作" package="com.xingin.xhs" class="android.widget.TextView" clickable="false" bounds="[40,760][180,805]" />
+      <node text="旗舰店猫粮券后直降99元" package="com.xingin.xhs" class="android.widget.TextView" clickable="true" bounds="[24,840][510,940]" />
+      <node text="家居收纳抽屉分隔盒实测好用" package="com.xingin.xhs" class="android.widget.TextView" clickable="true" bounds="[560,840][1056,940]" />
+      <node text="今天天气真不错日常随拍" package="com.xingin.xhs" class="android.widget.TextView" clickable="true" bounds="[24,1520][510,1620]" />
+      <node text="首页" package="com.xingin.xhs" class="android.widget.TextView" clickable="true" bounds="[40,2240][180,2350]" />
+      <node text="我" package="com.xingin.xhs" class="android.widget.TextView" clickable="true" bounds="[900,2240][1040,2350]" />
+    </hierarchy>
+  `;
+  const feed = parseAndroidUiXml(commerceFeedXml, 1080, 2400, DEFAULT_TIDE_CONFIG);
+  assert.equal(feed.pageType, 'feed');
+  assert.equal(feed.cards.length, 3);
+  assert.equal(feed.cards[0].isAdOrLive, true);
+  assert.equal(feed.cards[0].adReason, '广告/推广/带货卡');
 
+  // Strict keyword mode filters out non-matching generic card & reports explicit skip reasons
+  const strictCfg = { ...DEFAULT_TIDE_CONFIG, strictKeywordMatch: true };
+  const evaluated = evaluateFeedCards(feed.cards, strictCfg, 'smart_mixed', []);
+  assert.equal(evaluated.eligible.length, 1);
+  assert.equal(evaluated.eligible[0].matchedKeyword, '家居收纳');
+  assert.equal(evaluated.skipped.length, 2);
+  assert.equal(evaluated.skipped.some((s) => s.kind === 'ad'), true);
+  assert.equal(evaluated.skipped.some((s) => s.kind === 'no_keyword'), true);
 
+  // Full-screen shopping product detail page -> ad_or_live so runner presses BACK immediately
+  const shopDetailXml = `
+    <hierarchy rotation="0">
+      <node text="¥89.0" package="com.xingin.xhs" class="android.widget.TextView" clickable="false" bounds="[40,1400][240,1480]" />
+      <node text="已售 2345" package="com.xingin.xhs" class="android.widget.TextView" clickable="false" bounds="[780,1400][1020,1480]" />
+      <node text="店铺" package="com.xingin.xhs" class="android.widget.TextView" clickable="true" bounds="[40,2220][140,2320]" />
+      <node text="加入购物车" package="com.xingin.xhs" class="android.widget.TextView" clickable="true" bounds="[460,2220][740,2320]" />
+      <node text="立即购买" package="com.xingin.xhs" class="android.widget.TextView" clickable="true" bounds="[760,2220][1040,2320]" />
+    </hierarchy>
+  `;
+  const shopRes = parseAndroidUiXml(shopDetailXml, 1080, 2400, DEFAULT_TIDE_CONFIG);
+  assert.equal(shopRes.pageType, 'ad_or_live');
+});
+
+test('detectFeedStuck triggers rotation after consecutive identical feed fingerprints', () => {
+  const s1 = detectFeedStuck('a|b', 'a|b', 0, 2);
+  assert.equal(s1.nextCount, 1);
+  assert.equal(s1.isStuck, false);
+
+  const s2 = detectFeedStuck('a|b', 'a|b', s1.nextCount, 2);
+  assert.equal(s2.nextCount, 2);
+  assert.equal(s2.isStuck, true);
+
+  const s3 = detectFeedStuck('a|b', 'c|d', s2.nextCount, 2);
+  assert.equal(s3.nextCount, 0);
+  assert.equal(s3.isStuck, false);
+});
+
+test('parseAndroidUiXml detects author_profile even when Xiaohongshu keeps underlying note comment bar & pinned cards in XML', () => {
+  // Exact real-device screenshot scenario (1220x2656 Xiaomi):
+  // Author profile ("富贵儿的橘子", 小红书号, 关注/粉丝/获赞与收藏, 发私信, 笔记 + 2 pinned videos)
+  // overlaid on top of a previous image note whose comment bar ("说点什么...") & "共 13 条评论" still linger in XML!
+  const overlaidAuthorProfileXml = `
+    <hierarchy rotation="0">
+      <node text="1/5" package="com.xingin.xhs" class="android.widget.TextView" clickable="false" bounds="[-180,180][-60,230]" />
+      <node text="富贵儿的橘子" package="com.xingin.xhs" class="android.widget.TextView" clickable="false" bounds="[320,250][780,320]" />
+      <node text="小红书号：95009598147" package="com.xingin.xhs" class="android.widget.TextView" clickable="false" bounds="[320,330][820,385]" />
+      <node text="IP：四川" package="com.xingin.xhs" class="android.widget.TextView" clickable="false" bounds="[320,390][520,440]" />
+      <node text="10" package="com.xingin.xhs" class="android.widget.TextView" clickable="false" bounds="[60,520][140,575]" />
+      <node text="关注" package="com.xingin.xhs" class="android.widget.TextView" clickable="false" bounds="[60,580][150,625]" />
+      <node text="5563" package="com.xingin.xhs" class="android.widget.TextView" clickable="false" bounds="[240,520][370,575]" />
+      <node text="粉丝" package="com.xingin.xhs" class="android.widget.TextView" clickable="false" bounds="[240,580][340,625]" />
+      <node text="3.5万" package="com.xingin.xhs" class="android.widget.TextView" clickable="false" bounds="[460,520][610,575]" />
+      <node text="获赞与收藏" package="com.xingin.xhs" class="android.widget.TextView" clickable="false" bounds="[460,580][690,625]" />
+      <node text="关注" package="com.xingin.xhs" class="android.widget.TextView" clickable="true" bounds="[60,1040][560,1150]" />
+      <node text="发私信" package="com.xingin.xhs" class="android.widget.TextView" clickable="true" bounds="[590,1040][1040,1150]" />
+      <node text="笔记" package="com.xingin.xhs" class="android.widget.TextView" clickable="true" bounds="[60,1260][180,1330]" />
+      <node text="喵的一生有那么多事，为什么一定要有意义？" package="com.xingin.xhs" class="android.widget.TextView" clickable="true" bounds="[30,2180][590,2310]" />
+      <node text="耶~是谁家小猫这么可爱呀，原来是我家的" package="com.xingin.xhs" class="android.widget.TextView" clickable="true" bounds="[630,2180][1190,2310]" />
+      <node text="共 13 条评论" package="com.xingin.xhs" class="android.widget.TextView" clickable="false" bounds="[40,2100][340,2160]" />
+      <node text="说点什么..." resource-id="com.xingin.xhs:id/comment_input" package="com.xingin.xhs" class="android.widget.TextView" clickable="true" bounds="[40,2460][520,2580]" />
+    </hierarchy>
+  `;
+  const res = parseAndroidUiXml(overlaidAuthorProfileXml, 1220, 2656, DEFAULT_TIDE_CONFIG);
+  assert.equal(res.pageType, 'author_profile');
+  assert.equal(res.cards.length, 0);
+
+  // Even without 发私信 button, 小红书号 + 粉丝 + 获赞与收藏 still reliably detects author_profile over lingering comment bar
+  const noDmProfileXml = overlaidAuthorProfileXml.replace('text="发私信"', 'text="店铺"');
+  const resNoDm = parseAndroidUiXml(noDmProfileXml, 1220, 2656, DEFAULT_TIDE_CONFIG);
+  assert.equal(resNoDm.pageType, 'author_profile');
+});
+
+test('parseAndroidUiXml ignores offscreen ViewPager profile nodes and does not false-trigger on note captions', () => {
+  // Active image note where adjacent ViewPager sibling holds offscreen 发私信 at x >= 1220
+  // and caption casually mentions "私信" / "小红书号"
+  const activeNoteWithOffscreenProfileXml = `
+    <hierarchy rotation="0">
+      <node text="2/6" package="com.xingin.xhs" class="android.widget.TextView" clickable="false" bounds="[1040,180][1160,235]" />
+      <node text="养猫7年挖到的神仙好物，有疑问欢迎私信交流，小红书号持续更新" package="com.xingin.xhs" class="android.widget.TextView" clickable="false" bounds="[40,1480][1160,1620]" />
+      <node text="说点什么..." package="com.xingin.xhs" class="android.widget.TextView" clickable="true" bounds="[40,2460][560,2580]" />
+      <node text="发私信" package="com.xingin.xhs" class="android.widget.TextView" clickable="true" bounds="[1420,1040][1860,1150]" />
+      <node text="小红书号：95009598147" package="com.xingin.xhs" class="android.widget.TextView" clickable="false" bounds="[1400,330][1900,385]" />
+      <node text="获赞与收藏" package="com.xingin.xhs" class="android.widget.TextView" clickable="false" bounds="[1480,580][1710,625]" />
+    </hierarchy>
+  `;
+  const res = parseAndroidUiXml(activeNoteWithOffscreenProfileXml, 1220, 2656, DEFAULT_TIDE_CONFIG);
+  assert.equal(res.pageType, 'image_note');
+  assert.deepEqual(res.imageProgress, { current: 2, total: 6 });
+});
+
+test('resolveAuthorProfileRecoveryAction escalates cleanly and shouldAllowHorizontalFlip blocks non-carousel zones', () => {
+  const step1 = resolveAuthorProfileRecoveryAction(0, true);
+  assert.deepEqual(step1, {
+    action: 'press_back',
+    nextAttempts: 1,
+    markRecoveredFromAuthor: true,
+  });
+
+  const step2 = resolveAuthorProfileRecoveryAction(step1.nextAttempts, true);
+  assert.deepEqual(step2, {
+    action: 'press_back',
+    nextAttempts: 2,
+    markRecoveredFromAuthor: true,
+  });
+
+  const step3WithSearch = resolveAuthorProfileRecoveryAction(step2.nextAttempts, true);
+  assert.deepEqual(step3WithSearch, {
+    action: 'reanchor_search',
+    nextAttempts: 0,
+    markRecoveredFromAuthor: false,
+  });
+
+  const step3NoSearch = resolveAuthorProfileRecoveryAction(step2.nextAttempts, false);
+  assert.deepEqual(step3NoSearch, {
+    action: 'relaunch_xhs',
+    nextAttempts: 0,
+    markRecoveredFromAuthor: false,
+  });
+
+  // Horizontal flip only permitted on image_note carousel, NEVER in body_text or comments or author_profile
+  assert.equal(shouldAllowHorizontalFlip({ pageType: 'image_note', noteScrollZone: 'carousel' }), true);
+  assert.equal(shouldAllowHorizontalFlip({ pageType: 'image_note', noteScrollZone: undefined }), true);
+  assert.equal(shouldAllowHorizontalFlip({ pageType: 'image_note', noteScrollZone: 'body_text' }), false);
+  assert.equal(shouldAllowHorizontalFlip({ pageType: 'image_note', noteScrollZone: 'comments' }), false);
+  assert.equal(shouldAllowHorizontalFlip({ pageType: 'author_profile', noteScrollZone: 'carousel' }), false);
+});
 

@@ -991,7 +991,9 @@ export function XhsPhoneFrame({
                     </span>
                   </span>
                   <span className="font-mono text-[10px] text-white/60 tabular-nums">
-                    {formatHoursMins(watchedMin).label} / {config.dailyMaxHours}h ({usedPercent}%)
+                    {config.dailyMaxHours > 0
+                      ? `${formatHoursMins(watchedMin).label} / ${config.dailyMaxHours}h (${usedPercent}%)`
+                      : `${formatHoursMins(watchedMin).label} · 不限时长`}
                   </span>
                 </div>
                 <div className="flex gap-1.5">

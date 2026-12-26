@@ -6,6 +6,7 @@ import {
 } from '../engine/types';
 import { AdbDeviceInfo } from '../engine/realDeviceBridge';
 import { DetectedNoteCard } from '../engine/realDeviceWorkflow';
+import { RealTelemetryEvent } from '../engine/realTelemetry';
 import { RealDeviceAdbPanel } from './RealDeviceAdbPanel';
 
 interface PhoneSimulatorViewProps {
@@ -15,13 +16,7 @@ interface PhoneSimulatorViewProps {
   emergencyStopNonce: number;
   onChangeConfig: (patch: Partial<TideConfig>) => void;
   onPushAuditLog: (tag: AuditTagType, category: AuditLogCategory, message: string) => void;
-  onRecordRealEvent: (event: {
-    kind: 'video' | 'image_note' | 'swipe' | 'photo_flip' | 'recovery';
-    dwellSec?: number;
-    photosFlipped?: number;
-    noteTitle?: string;
-    matchedKeyword?: string | null;
-  }) => void;
+  onRecordRealEvent: (event: RealTelemetryEvent) => void;
   onSyncRealDevices: (
     devices: AdbDeviceInfo[],
     selected: AdbDeviceInfo | null,

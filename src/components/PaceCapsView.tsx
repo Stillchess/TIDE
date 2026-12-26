@@ -29,7 +29,6 @@ export function PaceCapsView({ config, validation, onChangeConfig }: PaceCapsVie
       maxDwellSec: p.maxDwellSec,
       swipeIntervalMinSec: p.swipeIntervalMinSec,
       swipeIntervalMaxSec: p.swipeIntervalMaxSec,
-      dailyMaxHours: p.dailyMaxHours,
       dailyMaxSwipes: p.dailyMaxSwipes,
     });
   };
@@ -487,29 +486,81 @@ export function PaceCapsView({ config, validation, onChangeConfig }: PaceCapsVie
           </div>
         </section>
 
-        {/* Right Card: 每日上限 (S4 Card 2) */}
+        {/* Right Card: 每日上限 (可选，默认不限时长) */}
         <section className="xl:col-span-5 bg-white border border-[#E3E7E3] rounded-[18px] p-5 sm:p-6 space-y-4">
-          <h2 className="text-[13px] font-bold text-[#17232E]">每日上限与防疲劳护栏</h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-[13px] font-bold text-[#17232E]">时长与防疲劳设置</h2>
+            <span className="text-[11px] font-semibold text-[#1E7A6B]">
+              {config.dailyMaxHours <= 0 ? '当前不限时长' : `上限 ${config.dailyMaxHours} 小时`}
+            </span>
+          </div>
 
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-[13px]">
-              <label htmlFor="daily-hours-cap" className="text-[#8B99A2]">
-                单日观看上限
-              </label>
-              <strong className="font-mono text-sm tabular-nums text-[#17232E]">
-                {config.dailyMaxHours} 小时
-              </strong>
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2 text-[13px]">
+              <span className="text-[#8B99A2]">单日观看时长</span>
+              <div
+                role="group"
+                aria-label="单日观看时长模式"
+                className="inline-flex bg-[#E8ECE8] rounded-[9px] p-0.5 text-[11px]"
+              >
+                <button
+                  type="button"
+                  aria-pressed={config.dailyMaxHours <= 0}
+                  onClick={() => onChangeConfig({ dailyMaxHours: 0, stopOnCapReached: false })}
+                  className={`px-2.5 py-1 rounded-[7px] font-semibold transition-colors whitespace-nowrap ${
+                    config.dailyMaxHours <= 0
+                      ? 'bg-white text-[#17232E] shadow-xs'
+                      : 'text-[#4B5B67] hover:text-[#17232E]'
+                  }`}
+                >
+                  不限时长
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={config.dailyMaxHours > 0}
+                  onClick={() =>
+                    onChangeConfig({
+                      dailyMaxHours: config.dailyMaxHours > 0 ? config.dailyMaxHours : 4,
+                      stopOnCapReached: true,
+                    })
+                  }
+                  className={`px-2.5 py-1 rounded-[7px] font-semibold transition-colors whitespace-nowrap ${
+                    config.dailyMaxHours > 0
+                      ? 'bg-white text-[#17232E] shadow-xs'
+                      : 'text-[#4B5B67] hover:text-[#17232E]'
+                  }`}
+                >
+                  自定义上限
+                </button>
+              </div>
             </div>
-            <input
-              id="daily-hours-cap"
-              type="range"
-              min={1}
-              max={8}
-              step={0.5}
-              value={config.dailyMaxHours}
-              onChange={(e) => onChangeConfig({ dailyMaxHours: Number(e.target.value) })}
-              className="w-full"
-            />
+
+            {config.dailyMaxHours > 0 ? (
+              <div className="space-y-1.5 rounded-[11px] bg-[#F8F9F7] border border-[#E3E7E3] p-3">
+                <div className="flex items-center justify-between text-xs">
+                  <label htmlFor="daily-hours-cap" className="text-[#4B5B67]">
+                    单日观看上限
+                  </label>
+                  <strong className="font-mono text-sm tabular-nums text-[#17232E]">
+                    {config.dailyMaxHours} 小时
+                  </strong>
+                </div>
+                <input
+                  id="daily-hours-cap"
+                  type="range"
+                  min={0.5}
+                  max={24}
+                  step={0.5}
+                  value={config.dailyMaxHours}
+                  onChange={(e) => onChangeConfig({ dailyMaxHours: Number(e.target.value) })}
+                  className="w-full"
+                />
+              </div>
+            ) : (
+              <p className="text-[11px] text-[#6B7A85] rounded-[11px] bg-[#F8F9F7] border border-[#E3E7E3] px-3 py-2">
+                已设为不限时长，不会因达到 4 小时等限制自动停止，直到你手动暂停或触发熔断。
+              </p>
+            )}
           </div>
 
           <div className="divide-y divide-[#EEF1EE] text-[13px]">
@@ -526,7 +577,7 @@ export function PaceCapsView({ config, validation, onChangeConfig }: PaceCapsVie
                   value={config.hourlyMaxMinutes}
                   onChange={(e) =>
                     onChangeConfig({
-                      hourlyMaxMinutes: Math.max(10, Math.min(60, Number(e.target.value) || 40)),
+                      hourlyMaxMinutes: Math.max(10, Math.min(60, Number(e.target.value) || 60)),
                     })
                   }
                   className="w-16 h-8 px-2 text-right font-mono text-xs font-semibold tabular-nums bg-[#F4F5F2] border border-[#E3E7E3] rounded-md text-[#17232E]"
@@ -537,21 +588,22 @@ export function PaceCapsView({ config, validation, onChangeConfig }: PaceCapsVie
 
             <div className="py-3 flex items-center justify-between gap-3">
               <label htmlFor="daily-swipes-cap" className="text-[#8B99A2]">
-                单日滑动上限
+                单日滑动上限（0 为不限）
               </label>
               <div className="flex items-center gap-1.5">
-                <span className="text-xs text-[#8B99A2]">≤</span>
                 <input
                   id="daily-swipes-cap"
                   type="number"
-                  min={20}
-                  max={1000}
+                  min={0}
+                  max={5000}
                   step={20}
                   value={config.dailyMaxSwipes}
-                  onChange={(e) => onChangeConfig({ dailyMaxSwipes: Number(e.target.value) })}
+                  onChange={(e) => onChangeConfig({ dailyMaxSwipes: Math.max(0, Number(e.target.value) || 0) })}
                   className="w-20 h-8 px-2 text-right font-mono text-xs font-semibold tabular-nums bg-[#F4F5F2] border border-[#E3E7E3] rounded-md text-[#17232E]"
                 />
-                <span className="text-xs text-[#4B5B67]">次</span>
+                <span className="text-xs text-[#4B5B67]">
+                  {config.dailyMaxSwipes <= 0 ? '不限' : '次'}
+                </span>
               </div>
             </div>
 
@@ -637,7 +689,7 @@ export function PaceCapsView({ config, validation, onChangeConfig }: PaceCapsVie
           </div>
 
           <p className="pt-1 text-[11px] text-[#8B99A2] text-center">
-            超过任一上限自动停止，并在告警中心记录
+            仅当你设置了自定义上限时才会自动停止，默认不限时长
           </p>
         </section>
       </div>
